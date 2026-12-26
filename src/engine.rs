@@ -888,6 +888,22 @@ impl Worker {
                         load.next = now + Duration::from_secs(60);
                         return false;
                     }
+                    // It has left, but Windows keeps its file in the process,
+                    // so it can come back only with a new one. Before, the
+                    // engine waited for it to start, every 120 ms, for good.
+                    Some(3) => {
+                        self.log.add(&format!("{} {}: {} is out, and stays in until the process ends", target.program, target.process.pid, m.file));
+                        load.state = State::Failed;
+                        load.next = now + Duration::from_secs(600);
+                        return false;
+                    }
+                    // A minute more than it may take, and no answer.
+                    _ if now >= load.next + Duration::from_secs(60) => {
+                        self.log.add(&format!("{} {}: {} didn't answer", target.program, target.process.pid, m.file));
+                        load.state = State::Failed;
+                        load.next = now + Duration::from_secs(600);
+                        return false;
+                    }
                     _ => {}
                 }
                 true
