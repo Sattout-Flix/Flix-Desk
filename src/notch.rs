@@ -1016,7 +1016,7 @@ impl Keeper {
                     Small::Busy { icon, middle, words: run } => {
                         let first = if icon.is_empty() { self.cover(22.0, 6.0) } else { lay::sign(icon, 18.0, l.a2) };
                         let key = format!("{icon}{}", run.is_some());
-                        let last = match run { Some(t) => words(&t), None => self.waves() };
+                        let last = match run { Some(t) => words(&t).cut(), None => self.waves() };
                         ([first, self.slot(middle), last], key)
                     }
                     Small::Calm(all) => (all.map(|s| self.slot(s)), "calm".into()),
@@ -1040,7 +1040,16 @@ impl Keeper {
                 self.small = (((all + 30.0) / 5.0).ceil() * 5.0).max(if few { 100.0 } else { 150.0 }).min(460.0);
                 let [first, middle, last] = parts;
                 let half = |node: Node<Act>, end: bool| lay::row(0.0, vec![node]).main(if end { Where::End } else { Where::Start }).grow();
-                let node = if a == 0.0 && c == 0.0 { lay::mid(0.0, vec![middle]) } else { lay::row(if b > 0.0 { 12.0 } else { 0.0 }, vec![half(first, false), middle, half(last, true)]).pad(15.0, 0.0).ltr() };
+                let node = if a == 0.0 && c == 0.0 {
+                    lay::mid(0.0, vec![middle])
+                } else if b == 0.0 {
+                    // Nothing in the middle (no eyes): each side as wide as it
+                    // is. Two equal halves left the longer words too little
+                    // room, and their beginning went out over the edge.
+                    lay::row(0.0, vec![first, middle.grow(), last]).pad(15.0, 0.0).ltr()
+                } else {
+                    lay::row(12.0, vec![half(first, false), middle, half(last, true)]).pad(15.0, 0.0).ltr()
+                };
                 (node, self.small, thick)
             }
         }
