@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -148,6 +148,8 @@ struct Ui {
     last: Instant,
     /// How often PEEK fires now; 0 while it doesn't.
     pace: u32,
+    /// Where the pointer was last seen, and since when it is there.
+    still: (i32, i32, Instant),
 }
 
 thread_local! {
@@ -888,15 +890,23 @@ impl Ui {
     /// it can't ask for it from there.
     fn pace(&mut self) {
         let quick = if self.look.hide == "behind" { 30 } else { 15 };
+        let p = pointer();
+        if (p.x, p.y) != (self.still.0, self.still.1) {
+            self.still = (p.x, p.y, Instant::now());
+        }
+        // A pointer that rests doesn't come soon: TICK sees it move again.
+        let rests = self.still.2.elapsed() >= Duration::from_secs(1);
+        let close = self.bars.iter().any(|b| b.hidden && b.close((p.x as f32, p.y as f32)));
         let every = if !self.bars.iter().any(|b| b.hidden) {
             0
-        } else if self.menu || self.drag.is_some() || self.placing || {
-            let p = pointer();
-            self.bars.iter().any(|b| b.hidden && (b.peek || b.since.is_some() || b.close((p.x as f32, p.y as f32))))
-        } {
+        } else if self.menu || self.drag.is_some() || self.placing || self.bars.iter().any(|b| b.hidden && (b.peek || b.since.is_some())) {
             quick
         } else {
-            FAR
+            match (close, rests) {
+                (true, false) => quick,
+                (true, true) | (false, false) => FAR,
+                (false, true) => 0,
+            }
         };
         if every != self.pace {
             self.pace = every;
@@ -1600,6 +1610,7 @@ pub fn run(shared: Arc<Shared>, send: Sender<Event>) {
             menu: false,
             last: Instant::now(),
             pace: 0,
+            still: (i32::MIN, 0, Instant::now()),
         };
         UI.with(|cell| *cell.borrow_mut() = Some(ui));
         shared.window.store(window as isize, Ordering::Release);
@@ -1662,7 +1673,7 @@ mod tests {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: GetModuleHandleW(std::ptr::null()), lpszClassName: name.as_ptr(), ..std::mem::zeroed() });
         }
         let ghost = Ghost { window: unsafe { create(true) }, canvas: None, alpha: 0.0, fading: false, away: false };
-        let mut ui = Ui { shared: shared.clone(), send, look: Look { items: Vec::new(), on: false, ..look.clone() }, arabic: true, on: false, bars: Vec::new(), pictures: HashMap::new(), sized: HashMap::new(), drag: None, ghost, undo: None, placing: false, carry: None, carried: false, picked: false, accent: 0, menu: false, last: Instant::now(), pace: 0 };
+        let mut ui = Ui { shared: shared.clone(), send, look: Look { items: Vec::new(), on: false, ..look.clone() }, arabic: true, on: false, bars: Vec::new(), pictures: HashMap::new(), sized: HashMap::new(), drag: None, ghost, undo: None, placing: false, carry: None, carried: false, picked: false, accent: 0, menu: false, last: Instant::now(), pace: 0, still: (i32::MIN, 0, Instant::now()) };
         for item in &look.items {
             if let Some(picture) = super::super::icons::load(item, false) {
                 ui.pictures.insert(key(item, false), picture);
