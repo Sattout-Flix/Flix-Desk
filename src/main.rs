@@ -38,6 +38,7 @@ mod recording;
 mod settings;
 mod setup;
 mod sky;
+mod surahs;
 mod snow;
 mod symbols;
 mod text;

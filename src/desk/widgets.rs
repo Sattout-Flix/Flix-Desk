@@ -1021,6 +1021,8 @@ impl Widgets {
     fn recite(&mut self, from: usize) {
         let reads = self.reads();
         let Some((starts, (id, folder))) = texts::starts(&reads).zip(texts::reciter(&reads, &self.desk.reciter)) else { return };
+        let whole = crate::surahs::source(&id).filter(|_| self.desk.continuous);
+        let (all, dir) = (starts.clone(), setup::dir());
         let get = move |i: usize| {
             let surah = starts.partition_point(|s| *s <= i);
             let url = match folder.as_str() {
@@ -1030,7 +1032,20 @@ impl Widgets {
             recitation(&setup::dir(), &url).ok()
         };
         let on = self.goes_on.clone();
-        self.start(Recited::Verse(from), What::Verses(from, Box::new(move |i| (on.load(Ordering::Relaxed) && i + 1 < VERSES).then_some(i + 1)), Arc::new(get)));
+        let after = Box::new(move |i| (on.load(Ordering::Relaxed) && i + 1 < VERSES).then_some(i + 1));
+        // Kept on: whole surahs as the reciter recorded them, verse by verse
+        // where one can't be had.
+        if let Some((read, folder)) = whole {
+            let starts = all.clone();
+            let open = move |s: usize| {
+                let verses = starts.get(s + 1).copied().unwrap_or(VERSES).checked_sub(*starts.get(s)?)?;
+                let at = crate::surahs::times(&dir, read, s, verses)?;
+                let remote = crate::surahs::Remote::new(crate::surahs::url(folder, s));
+                Some((Box::new(move |p| remote.read(p)) as voice::Reads, at))
+            };
+            return self.start(Recited::Verse(from), What::Surahs(from, after, all, Arc::new(open), Arc::new(get)));
+        }
+        self.start(Recited::Verse(from), What::Verses(from, after, Arc::new(get)));
     }
 
     fn recite_adhkar(&mut self) {

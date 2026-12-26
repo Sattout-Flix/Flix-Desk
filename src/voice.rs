@@ -13,12 +13,18 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-type Reads = Box<dyn Fn(u64) -> Option<(Vec<u8>, u64)> + Send + Sync>;
+pub type Reads = Box<dyn Fn(u64) -> Option<(Vec<u8>, u64)> + Send + Sync>;
 pub type Gets = Arc<dyn Fn(usize) -> Option<Vec<u8>> + Send + Sync>;
+/// A whole surah (from 0) as one recording, and the second each of its verses
+/// begins at in it.
+pub type Opens = Arc<dyn Fn(usize) -> Option<(Reads, Vec<f64>)> + Send + Sync>;
 
 pub enum What {
     /// The first one, which comes after one, and the file of each.
     Verses(usize, Box<dyn Fn(usize) -> Option<usize> + Send>, Gets),
+    /// The same from whole surahs, each as its reciter recorded it, with where
+    /// each surah begins: verse by verse where a surah can't be had.
+    Surahs(usize, Box<dyn Fn(usize) -> Option<usize> + Send>, Vec<usize>, Opens, Gets),
     /// Its name, and what is in it from a place on, with the whole length. It
     /// goes on where it was stopped.
     Long(String, Reads),
@@ -54,6 +60,7 @@ pub fn play(what: What, loud: Arc<AtomicU32>, tell: impl Fn(Heard) + Send + 'sta
             What::Samples(all) => samples(&all, &loud, &own, &tell),
             _ if !ready => Err(Error::from_hresult(E_NOTIMPL)),
             What::Verses(first, after, get) => verses(first, &*after, get, &loud, &own, &tell),
+            What::Surahs(first, after, starts, open, get) => surahs(first, &*after, &starts, open, get, &loud, &own, &tell),
             What::Long(name, reads) => long(&name, reads, &loud, &own, &tell),
         };
         if !own.load(Ordering::Acquire) {
@@ -296,7 +303,7 @@ impl IStream_Impl for Flow_Impl {
 
 // ================= from samples to the ear =================
 /// So many pieces of a twentieth of a second wait for their turn.
-const WAIT: usize = 5;
+const WAIT: usize = 10;
 
 struct Piece {
     head: WAVEHDR,
@@ -497,6 +504,66 @@ unsafe fn samples(all: &[i16], loud: &AtomicU32, stop: &AtomicBool, tell: &dyn F
     Ok(())
 }
 
+/// Whole surahs from `first` on: from the time its verse begins at, and on
+/// to the next surah. The verse that is heard is told as each one begins.
+#[allow(clippy::too_many_arguments)]
+unsafe fn surahs(first: usize, after: &dyn Fn(usize) -> Option<usize>, starts: &[usize], open: Opens, get: Gets, loud: &AtomicU32, stop: &AtomicBool, tell: &dyn Fn(Heard)) -> Result<()> {
+    let mut out: Option<Out> = None;
+    let mut verse = first;
+    loop {
+        let s = starts.partition_point(|x| *x <= verse).saturating_sub(1);
+        let Some((reads, at)) = open(s).filter(|(_, at)| verse - starts[s] < at.len()) else {
+            // Without this surah's recording, verse by verse from here on.
+            if let Some(o) = &mut out {
+                o.end();
+            }
+            drop(out);
+            return verses(verse, after, get, loud, stop, tell);
+        };
+        let from = Decoder::new(&Flow::stream(reads))?;
+        let mut k = verse - starts[s];
+        // From its first verse the whole surah, with what is said before it.
+        if k > 0 {
+            from.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &PROPVARIANT::from((at[k] * 1e7) as i64))?;
+        }
+        if out.as_ref().is_none_or(|o| o.kind != from.kind) {
+            if let Some(o) = &mut out {
+                o.end();
+            }
+            drop(out.take());
+            out = Some(Out::new(from.kind, loud, stop, tell)?);
+        }
+        let o = out.as_mut().unwrap();
+        o.begins = Some(verse);
+        let mut goes_on = true;
+        while let Some((time, samples)) = from.next()? {
+            while k + 1 < at.len() && time as f64 >= at[k + 1] * 1e7 {
+                // Asked at each verse: it can have been switched off meanwhile.
+                if after(starts[s] + k) != Some(starts[s] + k + 1) {
+                    goes_on = false;
+                    break;
+                }
+                k += 1;
+                o.begins = Some(starts[s] + k);
+            }
+            if !goes_on {
+                break;
+            }
+            if !o.put(&samples) {
+                return Ok(());
+            }
+        }
+        let last = starts[s] + at.len() - 1;
+        match after(last).filter(|n| goes_on && *n == last + 1 && s + 1 < starts.len()) {
+            Some(next) => verse = next,
+            None => {
+                o.end();
+                return Ok(());
+            }
+        }
+    }
+}
+
 unsafe fn long(name: &str, reads: Reads, loud: &AtomicU32, stop: &AtomicBool, tell: &dyn Fn(Heard)) -> Result<()> {
     static LEFT: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
     let from = Decoder::new(&Flow::stream(reads))?;
@@ -524,6 +591,38 @@ unsafe fn long(name: &str, reads: Reads, loud: &AtomicU32, stop: &AtomicBool, te
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real ones: a whole surah from the internet, from the time of one of
+    /// its verses on, as "keep reciting" plays it. Nothing is heard.
+    #[test]
+    #[ignore]
+    fn a_surah_from_one_of_its_verses() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let m = media().unwrap();
+            (m.start)(MF_VERSION, MFSTARTUP_LITE).unwrap();
+            let dir = std::env::temp_dir().join("flix-desk-surahs");
+            for (s, verses, k) in [(0usize, 7usize, 3usize), (1, 286, 199)] {
+                let at = crate::surahs::times(&dir, 123, s, verses).unwrap();
+                let remote = crate::surahs::Remote::new(crate::surahs::url("mishary-alafasy/r1", s));
+                let begun = std::time::Instant::now();
+                let from = Decoder::new(&Flow::stream(Box::new(move |p| remote.read(p)))).unwrap();
+                from.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &PROPVARIANT::from((at[k] * 1e7) as i64)).unwrap();
+                let (first, _) = from.next().unwrap().unwrap();
+                let waited = begun.elapsed();
+                let mut last = first;
+                let mut heard = 0usize;
+                while heard < from.kind.rate as usize * from.kind.channels as usize * 20 {
+                    let Some((t, part)) = from.next().unwrap() else { break };
+                    (last, heard) = (t, heard + part.len());
+                }
+                println!("surah {}: verse {} begins at {:.2} s; the sound began at {:.2} s after {:.2} s of waiting, and went on to {:.2} s", s + 1, k + 1, at[k], first as f64 / 1e7, waited.as_secs_f64(), last as f64 / 1e7);
+                assert!((first as f64 / 1e7 - at[k]).abs() < 1.0);
+                assert!(last as f64 / 1e7 > at[k] + 15.0);
+            }
+            let _ = (m.end)();
+        }
+    }
 
     #[test]
     fn silence_is_cut() {
