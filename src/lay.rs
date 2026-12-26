@@ -58,6 +58,38 @@ pub struct Node<A> {
     stacked: bool,
 }
 
+impl<A> Node<A> {
+    /// All that decides how it looks, unless something in it draws itself:
+    /// two that are the same make the same picture. What happens when it is
+    /// pressed doesn't count.
+    pub fn looks(&self) -> Option<String> {
+        let mut all = String::new();
+        self.looks_into(&mut all).then_some(all)
+    }
+
+    fn looks_into(&self, all: &mut String) -> bool {
+        use std::fmt::Write;
+        let _ = match &self.what {
+            What::Own(_) => return false,
+            What::Nothing => write!(all, "(-"),
+            What::Text { text, size, weight, name, line, ink, struck, rows } => write!(all, "(T{text:?} {size:?} {weight} {name} {line:?} {ink:?} {struck} {rows}"),
+            What::Sign { name, size, wide, color } => write!(all, "(S{name} {size:?} {wide:?} {color:?}"),
+        };
+        let _ = write!(
+            all,
+            "|{} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {:?} {:?} {}",
+            self.row, self.ltr, self.gap, self.pad, self.grow, self.w, self.h, self.main, self.cross, self.fill, self.near, self.round, self.edge, self.faint, self.cut, self.push, self.only_near, self.tip, self.roll, self.stacked
+        );
+        for kid in &self.kids {
+            if !kid.looks_into(all) {
+                return false;
+            }
+        }
+        all.push(')');
+        true
+    }
+}
+
 fn node<A>(what: What) -> Node<A> {
     Node { what, kids: Vec::new(), row: false, ltr: None, gap: 0.0, pad: [0.0; 4], grow: 0.0, w: None, h: None, main: Where::Start, cross: Where::Whole, fill: None, near: None, round: 0.0, edge: None, faint: 1.0, cut: false, push: false, only_near: false, act: None, tip: None, roll: None, stacked: false }
 }
@@ -519,6 +551,19 @@ pub fn signs(to: &mut Layer, name: &str, at: [f32; 3], wide: f32, color: Color) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_looks_are_told_apart_from_others() {
+        let time = |t: &str| row::<u8>(13.0, vec![text("الجمعة، ٢٥ ديسمبر", 13.0, 700, Color(0xffffff, 1.0)), row(0.0, vec![]).grow(), text(t, 13.0, 700, Color(0xffffff, 1.0))]).pad(15.0, 0.0);
+        assert!(time("05:34").looks().is_some());
+        assert_eq!(time("05:34").looks(), time("05:34").looks());
+        assert_ne!(time("05:34").looks(), time("05:35").looks());
+        // Another color, or another place, looks different too.
+        assert_ne!(time("05:34").looks(), row::<u8>(13.0, vec![text("05:34", 13.0, 700, Color(0xfffffe, 1.0))]).looks());
+        assert_ne!(time("05:34").looks(), time("05:34").pad(16.0, 0.0).looks());
+        // What draws itself can't be told: it is drawn each time.
+        assert!(row::<u8>(0.0, vec![time("05:34"), own(|_, _, _| {})]).looks().is_none());
+    }
 
     fn places(root: Node<u8>, at: [f32; 4], rtl: bool) -> Vec<(u8, [f32; 4])> {
         lay(&root, at, rtl, &Taste::default(), None).spots.into_iter().map(|s| (s.act.unwrap(), s.at)).collect()

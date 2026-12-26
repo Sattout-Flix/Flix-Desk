@@ -704,6 +704,9 @@ struct Keeper {
     made: Option<(Made, Instant)>,
     /// What stays of the shape's pixels while it keeps its size.
     lasting: Body,
+    /// What the small one's picture was made of: the same again, as each
+    /// second while the clock shows minutes, is not drawn again.
+    tip_looks: Option<(String, [u32; 3], ink::Taste)>,
     #[cfg(test)]
     film: Vec<Plate>,
 }
@@ -757,7 +760,7 @@ impl Keeper {
         Self {
             shared, mind, window: std::ptr::null_mut(), screen: None, scale: 100, ear: std::ptr::null_mut(), rest: false, game: None, x: 0.5, held: None, keys: Default::default(), caps: None, looks: (false, true, false), weather: Weather::new(), city: None, chosen: None, snows: (false, false), chance: None, rolled: None, falls: 0,
             w: Way::rest(100.0), h: Way::rest(34.0), opens: Way::rest(0.0), icons: Way::rest(0.0), comes: Way::rest(1.0), side: 0, tip: None, inner: None, paged: None, plate: None, dots: Vec::new(), laid: None, warmth: Vec::new(), least: [0.0; 3], of: String::new(), small: 150.0, pointer: None, unfolds: None, sorts: None, press: None, coming: None, turned: now, field: None, tipped: None, label: std::ptr::null_mut(),
-            gaze: (0.0, 0.0), goal: (0.0, 0.0), looking: None, beat: None, lid: 1.0, blinks: None, blinked: now, lit: None, lit_next: now, dirty: true, turns: false, lives: None, stirs: false, bed: None, unfolded: -1.0, seconds: now, made: None, lasting: Body::default(),
+            gaze: (0.0, 0.0), goal: (0.0, 0.0), looking: None, beat: None, lid: 1.0, blinks: None, blinked: now, lit: None, lit_next: now, dirty: true, turns: false, lives: None, stirs: false, bed: None, unfolded: -1.0, seconds: now, made: None, lasting: Body::default(), tip_looks: None,
             #[cfg(test)]
             film: Vec::new(),
         }
@@ -1173,8 +1176,16 @@ impl Keeper {
                 self.w.go(w, long);
                 self.h.go(h, long);
             }
-            let laid = lay::lay(&node, [0.0, 0.0, w, h], false, &self.mind.taste, None);
-            if thin { self.tip = None } else { paint(&mut self.tip, w, h, k, &laid.layer) }
+            if thin {
+                (self.tip, self.tip_looks) = (None, None);
+            } else {
+                let looks = node.looks().map(|l| (l, [w, h, k].map(f32::to_bits), self.mind.taste.clone()));
+                if looks.is_none() || looks != self.tip_looks || self.tip.is_none() {
+                    let laid = lay::lay(&node, [0.0, 0.0, w, h], false, &self.mind.taste, None);
+                    paint(&mut self.tip, w, h, k, &laid.layer);
+                    self.tip_looks = looks;
+                }
+            }
         }
         if self.mind.open {
             self.w.go(OPEN.0, long);
