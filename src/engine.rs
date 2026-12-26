@@ -577,10 +577,16 @@ impl Worker {
     fn rest(&self, mut s: MutexGuard<Shared>, busy: bool) {
         // A game has the processor for itself.
         let least = if crate::battery::covered().is_some() { 5 } else { 1 };
-        for turn in 1.. {
-            let (guard, wait) = self.shared.1.wait_timeout(s, TICK).unwrap();
+        // Nobody at the computer: it only has to see that somebody is back,
+        // and three looks a second do for that.
+        let quiet = !busy && since_input() >= 3000;
+        let mut turn = 0u32;
+        while turn < 8 {
+            let ticks = if quiet { 3.min(8 - turn) } else { 1 };
+            let (guard, wait) = self.shared.1.wait_timeout(s, TICK * ticks).unwrap();
             s = guard;
-            if busy || !wait.timed_out() || turn == 8 || turn >= least && since_input() < 3000 {
+            turn += ticks;
+            if busy || !wait.timed_out() || turn >= 8 || turn >= least && since_input() < 3000 {
                 return;
             }
         }
