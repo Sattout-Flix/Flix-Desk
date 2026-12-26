@@ -215,8 +215,12 @@ impl Canvas {
         unsafe { GdipDrawImageRectI(self.g.0, sheet.bitmap.0.cast(), x, y, size, size) };
     }
 
-    fn put_sized(&self, sheet: &Sheet, x: f32, y: f32, size: f32) {
-        unsafe { GdipDrawImageRect(self.g.0, sheet.bitmap.0.cast(), x - size / 2.0, y - size / 2.0, size, size) };
+    /// `size` pixels wide around `x`, `y`, with its middle on the very pixel
+    /// that one of `rest` pixels has there: `size` and `rest` are both even or
+    /// both odd, so a growing icon stays where it is instead of going right and
+    /// left by part of a pixel.
+    fn put_snapped(&self, sheet: &Sheet, x: f32, y: f32, size: i32, rest: i32) {
+        unsafe { GdipDrawImageRectI(self.g.0, sheet.bitmap.0.cast(), edge(x, size, rest), edge(y, size, rest), size, size) };
     }
 
     fn width_of(&self, text: &str, font: &Font) -> f32 {
@@ -280,6 +284,12 @@ fn swell(rest: &[f32], focus: f32, near: f32, pitch: f32, spread: u32, extra: f3
     };
     let places = rest.iter().map(|x| to(*x)).collect();
     (growth, places)
+}
+
+/// Where an icon of `size` pixels begins, so that its middle is where one of
+/// `rest` pixels has it (see `put_snapped`).
+fn edge(middle: f32, size: i32, rest: i32) -> i32 {
+    (middle - rest as f32 / 2.0).round() as i32 - (size - rest) / 2
 }
 
 /// A line between two icons, around this point.
@@ -787,10 +797,10 @@ impl Ui {
                 continue;
             }
             let at = bar.turn((*x, *y));
-            match sheet {
-                Some(sheet) if *now == size || *now == full as f32 => canvas.put(sheet, at.0, at.1),
-                Some(sheet) => canvas.put_sized(sheet, at.0, at.1, *now),
-                None => {}
+            // Two pixels at a time, one on each side.
+            let wide = if *now == size { whole } else { whole + ((*now - whole as f32) / 2.0).round() as i32 * 2 };
+            if let Some(sheet) = sheet.as_ref().filter(|_| wide > 0) {
+                canvas.put_snapped(sheet, at.0, at.1, wide, whole);
             }
             if let (true, Some(light)) = (*on, &light) {
                 // Below the icon, or on the side of the screen's edge.
@@ -1624,6 +1634,17 @@ pub fn run(shared: Arc<Shared>, send: Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_icon_keeps_its_middle() {
+        for middle in [691.3f32, 692.0, 692.5, 100.75] {
+            for rest in [38, 39] {
+                let at = |size: i32| 2 * edge(middle, size, rest) + size;
+                // Twice the middle, in pixels: the same for every size it grows through.
+                assert!((rest..=rest + 20).step_by(2).all(|size| at(size) == at(rest)), "{middle} {rest}");
+            }
+        }
+    }
 
     /// The pointer goes along the whole row in small steps: every icon moves
     /// along smoothly, and the ends keep still while it is far from them.
