@@ -1829,6 +1829,12 @@ impl Keeper {
 
     /// Where the pointer is from it, in steps.
     fn gaze(&mut self) {
+        // Without eyes nothing looks after the pointer: Notchi was drawn again
+        // for each of its steps, the same each time.
+        if self.mind.c["eyes"] != true {
+            self.looking = None;
+            return;
+        }
         let Some(screen) = self.screen.as_ref().filter(|_| !self.window.is_null() && !self.mind.hidden && !self.rest) else { return };
         let p = pointer();
         // A line has no eyes, until the pointer is there.
