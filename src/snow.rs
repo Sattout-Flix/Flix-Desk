@@ -15,9 +15,10 @@ use std::f32::consts::{PI, TAU};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -29,6 +30,45 @@ static SOURCE: Mutex<Option<(i32, i32, i32)>> = Mutex::new(None);
 /// By the name of its screen: where it begins, and the y of every pixel.
 type Outline = (i32, Vec<i32>);
 static CLOCKS: Mutex<Vec<(String, Outline)>> = Mutex::new(Vec::new());
+
+/// What the windows of this thread were told.
+fn hear() {
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Until the next picture, and what the windows are told meanwhile is heard at
+/// once. Windows can take a thread that only sleeps between its pictures for
+/// one that doesn't answer, and then lays a white copy of its window over the
+/// screen, "Flix Desk is not responding".
+fn wait(timer: HANDLE, until: Instant) {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        let due = -((left.as_nanos() / 100).max(1) as i64);
+        let armed = !timer.is_null() && unsafe { SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0) } != 0;
+        let woke = unsafe {
+            if armed {
+                MsgWaitForMultipleObjectsEx(1, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            } else {
+                MsgWaitForMultipleObjectsEx(0, std::ptr::null(), (left.as_millis() as u32).max(1), QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            }
+        };
+        match woke {
+            // Something was told: heard, and on waiting.
+            w if w == WAIT_OBJECT_0 + armed as u32 => hear(),
+            WAIT_FAILED => return std::thread::sleep(left),
+            // It is time.
+            _ => return,
+        }
+    }
+}
 
 /// Where it comes from: the lower edge of Notchi, from left to right. With
 /// nothing, no more falls, and what lies stays.
@@ -74,6 +114,8 @@ const QUIET: Duration = Duration::from_millis(60);
 fn run() {
     let mut snow = Snow::new(0x2545_F491);
     let mut screen = Window::default();
+    // Between pictures to the point, as a sleep would be.
+    let timer = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) };
     loop {
         let begun = Instant::now();
         let level = LEVEL.load(Ordering::SeqCst);
@@ -81,14 +123,12 @@ fn run() {
             break;
         }
         // What was pressed meanwhile, before the picture that answers it.
-        unsafe {
-            let mut message: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                DispatchMessageW(&message);
-            }
-        }
+        hear();
         screen.frame(&mut snow, level);
-        std::thread::sleep(snow.pace(level).saturating_sub(begun.elapsed()));
+        wait(timer, begun + snow.pace(level));
+    }
+    if !timer.is_null() {
+        unsafe { CloseHandle(timer) };
     }
     screen.end();
     crate::friend::snow(None, 0.0);
@@ -1187,7 +1227,11 @@ fn edges(screens: &[RECT], clocks: &[(String, Outline)]) -> HashMap<isize, Edge>
             bars.push(r);
             continue;
         }
-        let named = unsafe { GetWindowTextLengthW(window) } > 0;
+        // Its title as Windows keeps it. Asked for it, a window of another
+        // thread of this program would have to answer first, and a thread that
+        // waits like that again and again is taken for one that doesn't answer.
+        let mut title = [0u16; 2];
+        let named = unsafe { InternalGetWindowText(window, title.as_mut_ptr(), 2) } > 0;
         let large = r.right - r.left > 160 && r.bottom - r.top > 80;
         // One that fills its screen has no edge to lie on.
         let room = screens.iter().any(|s| r.top > s.top + 8 && r.top < s.bottom - 8 && r.left < s.right && r.right > s.left);
@@ -2281,5 +2325,47 @@ pub mod tests {
             save(&s, &format!("fourth-{name}"));
         }
         assert!(s.men.is_empty() && s.balls.is_empty());
+    }
+
+    /// While it snows, Windows never takes it for hung (it would lay a white
+    /// copy of its windows over the screen): also with a window of another
+    /// thread of the program on top, as Notchi is. Nothing falls.
+    #[test]
+    #[ignore]
+    fn it_keeps_answering() {
+        unsafe extern "system" fn add(window: HWND, list: LPARAM) -> i32 {
+            (*(list as *mut Vec<HWND>)).push(window);
+            1
+        }
+        std::thread::spawn(|| unsafe {
+            let window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, wide("Static").as_ptr(), wide("Notchi").as_ptr(), WS_POPUP, -32000, -32000, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
+            SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
+        });
+        from(None);
+        set(1);
+        let (begun, own) = (Instant::now(), std::process::id());
+        let (mut looks, mut hung) = (0, 0);
+        while begun.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut all: Vec<HWND> = Vec::new();
+            unsafe { EnumWindows(Some(add), &raw mut all as LPARAM) };
+            let snows: Vec<HWND> = all.into_iter().filter(|w| {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(*w, &mut pid) };
+                pid == own && ["FlixDeskFilm", "FlixDeskSnow"].contains(&class_of(*w).as_str())
+            }).collect();
+            if !snows.is_empty() {
+                looks += 1;
+                hung += snows.iter().any(|w| unsafe { IsHungAppWindow(*w) } != 0) as u32;
+            }
+        }
+        end();
+        println!("snow looked at {looks} times, hung {hung} times");
+        assert!(looks > 20 && hung == 0);
     }
 }
