@@ -544,7 +544,7 @@ pub struct Picture {
     pub alpha: f32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Ink {
     Plain(Color),
     /// From the top to the bottom of what it fills.

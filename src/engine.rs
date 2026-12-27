@@ -577,10 +577,16 @@ impl Worker {
     fn rest(&self, mut s: MutexGuard<Shared>, busy: bool) {
         // A game has the processor for itself.
         let least = if crate::battery::covered().is_some() { 5 } else { 1 };
-        for turn in 1.. {
-            let (guard, wait) = self.shared.1.wait_timeout(s, TICK).unwrap();
+        // Nobody at the computer: it only has to see that somebody is back,
+        // and three looks a second do for that.
+        let quiet = !busy && since_input() >= 3000;
+        let mut turn = 0u32;
+        while turn < 8 {
+            let ticks = if quiet { 3.min(8 - turn) } else { 1 };
+            let (guard, wait) = self.shared.1.wait_timeout(s, TICK * ticks).unwrap();
             s = guard;
-            if busy || !wait.timed_out() || turn == 8 || turn >= least && since_input() < 3000 {
+            turn += ticks;
+            if busy || !wait.timed_out() || turn >= 8 || turn >= least && since_input() < 3000 {
                 return;
             }
         }
@@ -880,6 +886,22 @@ impl Worker {
                         }
                         load.state = State::Failed;
                         load.next = now + Duration::from_secs(60);
+                        return false;
+                    }
+                    // It has left, but Windows keeps its file in the process,
+                    // so it can come back only with a new one. Before, the
+                    // engine waited for it to start, every 120 ms, for good.
+                    Some(3) => {
+                        self.log.add(&format!("{} {}: {} is out, and stays in until the process ends", target.program, target.process.pid, m.file));
+                        load.state = State::Failed;
+                        load.next = now + Duration::from_secs(600);
+                        return false;
+                    }
+                    // A minute more than it may take, and no answer.
+                    _ if now >= load.next + Duration::from_secs(60) => {
+                        self.log.add(&format!("{} {}: {} didn't answer", target.program, target.process.pid, m.file));
+                        load.state = State::Failed;
+                        load.next = now + Duration::from_secs(600);
                         return false;
                     }
                     _ => {}

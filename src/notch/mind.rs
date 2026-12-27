@@ -524,6 +524,13 @@ impl Mind {
         if self.hour24() { format!("{h:02}") } else { format!("{:02}{}", (h + 11) % 12 + 1, self.half(at, Some(tz))) }
     }
 
+    /// Between a prayer's name and a number after it. The tail of the last
+    /// letter of an Arabic name lies under the space and the number seemed to
+    /// touch it ("العصر٦"): a space that holds, and a thin one more.
+    fn gap(&self) -> &'static str {
+        if self.english { " " } else { "\u{a0}\u{2009}" }
+    }
+
     pub fn until(&self, at: f64) -> String {
         let all = ((at - calendar::now()) / MINUTE).ceil().max(1.0) as i64;
         let (h, m) = (self.t("h"), self.t("m"));
@@ -774,7 +781,7 @@ impl Mind {
             return Some(self.t("time").replace("{p}", r.name(i, today.times[i], self.english)));
         }
         let left = ((today.at - now) / MINUTE).ceil();
-        (left <= count).then(|| format!("{} {left} {}", r.name(today.next, today.at, self.english), self.t("m")))
+        (left <= count).then(|| format!("{}{}{left} {}", r.name(today.next, today.at, self.english), self.gap(), self.t("m")))
     }
 
     pub fn announce(&mut self, now: f64) {
@@ -1577,7 +1584,7 @@ impl Mind {
                 if w.is_null() { Slot { pic: "sky", text: "–".into(), ..Default::default() } } else { Slot { pic: sky(w["weather_code"].as_i64().unwrap_or(0), w["is_day"].as_i64() == Some(1)), text: self.degrees(&w["temperature_2m"]), ..Default::default() } }
             }
             "prayer" => {
-                let text = self.today().map_or("–".into(), |(r, t)| format!("{} {}", r.name(t.next, t.at, self.english), self.bare_in(t.at, Some(&r.place.tz))));
+                let text = self.today().map_or("–".into(), |(r, t)| format!("{}{}{}", r.name(t.next, t.at, self.english), self.gap(), self.bare_in(t.at, Some(&r.place.tz))));
                 Slot { pic: "prayer", text, ..Default::default() }
             }
             "battery" => {

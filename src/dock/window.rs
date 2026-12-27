@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -148,6 +148,8 @@ struct Ui {
     last: Instant,
     /// How often PEEK fires now; 0 while it doesn't.
     pace: u32,
+    /// Where the pointer was last seen, and since when it is there.
+    still: (i32, i32, Instant),
 }
 
 thread_local! {
@@ -213,8 +215,12 @@ impl Canvas {
         unsafe { GdipDrawImageRectI(self.g.0, sheet.bitmap.0.cast(), x, y, size, size) };
     }
 
-    fn put_sized(&self, sheet: &Sheet, x: f32, y: f32, size: f32) {
-        unsafe { GdipDrawImageRect(self.g.0, sheet.bitmap.0.cast(), x - size / 2.0, y - size / 2.0, size, size) };
+    /// `size` pixels wide around `x`, `y`, with its middle on the very pixel
+    /// that one of `rest` pixels has there: `size` and `rest` are both even or
+    /// both odd, so a growing icon stays where it is instead of going right and
+    /// left by part of a pixel.
+    fn put_snapped(&self, sheet: &Sheet, x: f32, y: f32, size: i32, rest: i32) {
+        unsafe { GdipDrawImageRectI(self.g.0, sheet.bitmap.0.cast(), edge(x, size, rest), edge(y, size, rest), size, size) };
     }
 
     fn width_of(&self, text: &str, font: &Font) -> f32 {
@@ -278,6 +284,12 @@ fn swell(rest: &[f32], focus: f32, near: f32, pitch: f32, spread: u32, extra: f3
     };
     let places = rest.iter().map(|x| to(*x)).collect();
     (growth, places)
+}
+
+/// Where an icon of `size` pixels begins, so that its middle is where one of
+/// `rest` pixels has it (see `put_snapped`).
+fn edge(middle: f32, size: i32, rest: i32) -> i32 {
+    (middle - rest as f32 / 2.0).round() as i32 - (size - rest) / 2
 }
 
 /// A line between two icons, around this point.
@@ -785,10 +797,10 @@ impl Ui {
                 continue;
             }
             let at = bar.turn((*x, *y));
-            match sheet {
-                Some(sheet) if *now == size || *now == full as f32 => canvas.put(sheet, at.0, at.1),
-                Some(sheet) => canvas.put_sized(sheet, at.0, at.1, *now),
-                None => {}
+            // Two pixels at a time, one on each side.
+            let wide = if *now == size { whole } else { whole + ((*now - whole as f32) / 2.0).round() as i32 * 2 };
+            if let Some(sheet) = sheet.as_ref().filter(|_| wide > 0) {
+                canvas.put_snapped(sheet, at.0, at.1, wide, whole);
             }
             if let (true, Some(light)) = (*on, &light) {
                 // Below the icon, or on the side of the screen's edge.
@@ -888,15 +900,23 @@ impl Ui {
     /// it can't ask for it from there.
     fn pace(&mut self) {
         let quick = if self.look.hide == "behind" { 30 } else { 15 };
+        let p = pointer();
+        if (p.x, p.y) != (self.still.0, self.still.1) {
+            self.still = (p.x, p.y, Instant::now());
+        }
+        // A pointer that rests doesn't come soon: TICK sees it move again.
+        let rests = self.still.2.elapsed() >= Duration::from_secs(1);
+        let close = self.bars.iter().any(|b| b.hidden && b.close((p.x as f32, p.y as f32)));
         let every = if !self.bars.iter().any(|b| b.hidden) {
             0
-        } else if self.menu || self.drag.is_some() || self.placing || {
-            let p = pointer();
-            self.bars.iter().any(|b| b.hidden && (b.peek || b.since.is_some() || b.close((p.x as f32, p.y as f32))))
-        } {
+        } else if self.menu || self.drag.is_some() || self.placing || self.bars.iter().any(|b| b.hidden && (b.peek || b.since.is_some())) {
             quick
         } else {
-            FAR
+            match (close, rests) {
+                (true, false) => quick,
+                (true, true) | (false, false) => FAR,
+                (false, true) => 0,
+            }
         };
         if every != self.pace {
             self.pace = every;
@@ -1600,6 +1620,7 @@ pub fn run(shared: Arc<Shared>, send: Sender<Event>) {
             menu: false,
             last: Instant::now(),
             pace: 0,
+            still: (i32::MIN, 0, Instant::now()),
         };
         UI.with(|cell| *cell.borrow_mut() = Some(ui));
         shared.window.store(window as isize, Ordering::Release);
@@ -1613,6 +1634,17 @@ pub fn run(shared: Arc<Shared>, send: Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_icon_keeps_its_middle() {
+        for middle in [691.3f32, 692.0, 692.5, 100.75] {
+            for rest in [38, 39] {
+                let at = |size: i32| 2 * edge(middle, size, rest) + size;
+                // Twice the middle, in pixels: the same for every size it grows through.
+                assert!((rest..=rest + 20).step_by(2).all(|size| at(size) == at(rest)), "{middle} {rest}");
+            }
+        }
+    }
 
     /// The pointer goes along the whole row in small steps: every icon moves
     /// along smoothly, and the ends keep still while it is far from them.
@@ -1662,7 +1694,7 @@ mod tests {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: GetModuleHandleW(std::ptr::null()), lpszClassName: name.as_ptr(), ..std::mem::zeroed() });
         }
         let ghost = Ghost { window: unsafe { create(true) }, canvas: None, alpha: 0.0, fading: false, away: false };
-        let mut ui = Ui { shared: shared.clone(), send, look: Look { items: Vec::new(), on: false, ..look.clone() }, arabic: true, on: false, bars: Vec::new(), pictures: HashMap::new(), sized: HashMap::new(), drag: None, ghost, undo: None, placing: false, carry: None, carried: false, picked: false, accent: 0, menu: false, last: Instant::now(), pace: 0 };
+        let mut ui = Ui { shared: shared.clone(), send, look: Look { items: Vec::new(), on: false, ..look.clone() }, arabic: true, on: false, bars: Vec::new(), pictures: HashMap::new(), sized: HashMap::new(), drag: None, ghost, undo: None, placing: false, carry: None, carried: false, picked: false, accent: 0, menu: false, last: Instant::now(), pace: 0, still: (i32::MIN, 0, Instant::now()) };
         for item in &look.items {
             if let Some(picture) = super::super::icons::load(item, false) {
                 ui.pictures.insert(key(item, false), picture);
