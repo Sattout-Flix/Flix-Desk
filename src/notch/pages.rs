@@ -508,6 +508,12 @@ impl Mind {
         let items = self.n["remind"].as_array().unwrap_or(&none).iter().enumerate().map(|(i, r)| {
             self.item(vec![sign("remind", 18.0, l.ink), self.words(r["text"].as_str().unwrap_or(""), 13.0, 600).cut().grow(), text(self.when(r), 11.5, 500, l.soft()), self.cross(Act::Forget("remind", i))])
         });
+        // Those that have just come are above the others.
+        let rang = self.rang.iter().enumerate().map(|(i, (t, _))| {
+            let later = |n: i64| self.tiny(self.t("in").replace("{t}", &format!("{n} {}", self.t("m"))), Act::Later(i, n)).tip(self.t("later"));
+            self.item(vec![sign("remind", 18.0, l.a), self.words(t.as_str(), 13.0, 600).cut().grow(), later(5), later(15), sign("check", 15.0, l.a).tip(self.t("heard")).act(Act::Heard(i))]).fill(l.a.fade(0.14)).edge(l.a.fade(0.3))
+        });
+        let items = rang.chain(items);
         let (every, again) = (self.num("remind", "every") as i64, self.flag("remind", "again"));
         let (min, random) = (self.t("m"), self.flag("remind", "random"));
         let mut times: Vec<_> = [10, 30, 60, 120].map(|n| (!random && every == n, format!("{n} {min}"), Act::RemindEvery(n))).into();
