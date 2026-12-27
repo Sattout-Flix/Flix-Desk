@@ -203,6 +203,7 @@
 | الطقس، لنوتشي ولغرفة مشمش | api.open-meteo.com |
 | كلمات الأغنية التي تعمل، حتى توقفها من إعدادات نوتشي: اسم الأغنية والمغني | lrclib.net |
 | سماع الآيات والأذكار (وتُحفظ بعدها) | cdn.islamic.network, everyayah.com, archive.org |
+| السور الكاملة حين تتابع التلاوة (ولا يُحفظ منها إلا وقت بداية كل آية) | mp3quran.net |
 | ملف iCUE من Corsair، إذا طلبته أنت | corsairofficial.github.io |
 
 ## هل هو فعلا من هذا الكود؟
@@ -277,6 +278,7 @@ cargo test
 | Saheeh International | الترجمة الإنكليزية |
 | مجمع الملك فهد لطباعة المصحف الشريف | التفسير الميسر |
 | [Islamic Network](https://islamic.network) و [EveryAyah](https://everyayah.com) | الآيات بأصوات 46 قارئًا |
+| [mp3quran.net](https://www.mp3quran.net) | السور الكاملة، ووقت بداية كل آية فيها |
 | [AlAdhan](https://aladhan.com) و [PrayTimes](https://praytimes.org) | مواقيت الصلاة وطريقة حسابها |
 | [حصن المسلم](https://hisnmuslim.com) | نص الأذكار |
 | [موسوعة الأحاديث النبوية HadeethEnc.com](https://hadeethenc.com) | نصوص الأحاديث وشرحها وترجمتها، دون تعديل |

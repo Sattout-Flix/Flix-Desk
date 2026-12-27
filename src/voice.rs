@@ -512,20 +512,24 @@ unsafe fn surahs(first: usize, after: &dyn Fn(usize) -> Option<usize>, starts: &
     let mut verse = first;
     loop {
         let s = starts.partition_point(|x| *x <= verse).saturating_sub(1);
-        let Some((reads, at)) = open(s).filter(|(_, at)| verse - starts[s] < at.len()) else {
+        // Its times can be here from another day while the recording can't be had.
+        let opened = open(s).filter(|(_, at)| verse - starts[s] < at.len()).and_then(|(reads, at)| {
+            let from = Decoder::new(&Flow::stream(reads)).ok()?;
+            let k = verse - starts[s];
+            // From its first verse the whole surah, with what is said before it.
+            if k > 0 {
+                from.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &PROPVARIANT::from((at[k] * 1e7) as i64)).ok()?;
+            }
+            Some((from, at, k))
+        });
+        let Some((from, at, mut k)) = opened else {
             // Without this surah's recording, verse by verse from here on.
             if let Some(o) = &mut out {
                 o.end();
             }
             drop(out);
-            return verses(verse, after, get, loud, stop, tell);
+            return if stop.load(Ordering::Acquire) { Ok(()) } else { verses(verse, after, get, loud, stop, tell) };
         };
-        let from = Decoder::new(&Flow::stream(reads))?;
-        let mut k = verse - starts[s];
-        // From its first verse the whole surah, with what is said before it.
-        if k > 0 {
-            from.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &PROPVARIANT::from((at[k] * 1e7) as i64))?;
-        }
         if out.as_ref().is_none_or(|o| o.kind != from.kind) {
             if let Some(o) = &mut out {
                 o.end();
@@ -536,7 +540,8 @@ unsafe fn surahs(first: usize, after: &dyn Fn(usize) -> Option<usize>, starts: &
         let o = out.as_mut().unwrap();
         o.begins = Some(verse);
         let mut goes_on = true;
-        while let Some((time, samples)) = from.next()? {
+        // Broken off, it ends as at its end, or with an error.
+        while let Ok(Some((time, samples))) = from.next() {
             while k + 1 < at.len() && time as f64 >= at[k + 1] * 1e7 {
                 // Asked at each verse: it can have been switched off meanwhile.
                 if after(starts[s] + k) != Some(starts[s] + k + 1) {
@@ -552,6 +557,13 @@ unsafe fn surahs(first: usize, after: &dyn Fn(usize) -> Option<usize>, starts: &
             if !o.put(&samples) {
                 return Ok(());
             }
+        }
+        if goes_on && k + 1 < at.len() {
+            // It broke off before its last verse: that one again, by itself,
+            // instead of going on to the next surah without the rest.
+            o.end();
+            drop(out);
+            return if stop.load(Ordering::Acquire) { Ok(()) } else { verses(starts[s] + k, after, get, loud, stop, tell) };
         }
         let last = starts[s] + at.len() - 1;
         match after(last).filter(|n| goes_on && *n == last + 1 && s + 1 < starts.len()) {
@@ -622,6 +634,48 @@ mod tests {
             }
             let _ = (m.end)();
         }
+    }
+
+    /// Which verse is asked for by itself when this is all that comes of
+    /// al-Fatiha's recording, from its verse `first` on.
+    fn falls_back(first: usize, at: Vec<f64>, reads: impl Fn() -> Reads + Send + Sync + 'static) -> Vec<usize> {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let to = asked.clone();
+        let get: Gets = Arc::new(move |n| {
+            to.lock().unwrap().push(n);
+            None
+        });
+        let open: Opens = Arc::new(move |s| (s == 0).then(|| (reads(), at.clone())));
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let m = media().unwrap();
+            (m.start)(MF_VERSION, MFSTARTUP_LITE).unwrap();
+            let _ = surahs(first, &|n| Some(n + 1), &[0, 7], open, get, &AtomicU32::new(0), &AtomicBool::new(false), &|_| {});
+            let _ = (m.end)();
+        }
+        let all = asked.lock().unwrap().clone();
+        all
+    }
+
+    #[test]
+    fn without_the_recording_it_goes_verse_by_verse() {
+        assert_eq!(falls_back(2, (0..7).map(|n| n as f64).collect(), || Box::new(|_| None)), [2]);
+    }
+
+    /// The real one, silent and broken off in its middle: it doesn't go on to
+    /// the next surah as if all had been heard.
+    #[test]
+    #[ignore]
+    fn broken_off_it_goes_on_where_it_was() {
+        let at = crate::surahs::times(&std::env::temp_dir().join("flix-desk-surahs"), 123, 0, 7).unwrap();
+        let asked = falls_back(2, at, || {
+            let remote = crate::surahs::Remote::new(crate::surahs::url("mishary-alafasy/r1", 0));
+            Box::new(move |p| remote.read(p).and_then(|(mut bytes, size)| {
+                bytes.truncate((size / 2).saturating_sub(p) as usize);
+                (!bytes.is_empty()).then_some((bytes, size))
+            }))
+        });
+        assert!(asked.len() == 1 && (2..6).contains(&asked[0]), "{asked:?}");
     }
 
     #[test]

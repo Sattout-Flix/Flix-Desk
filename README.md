@@ -203,6 +203,7 @@ No account, no ads, and nothing about you is collected. Texts you copy stay in N
 | The weather, for Notchi and the room of Mishmish | api.open-meteo.com |
 | Lyrics of the song that plays, until you switch them off in Notchi's settings: the song and its artist | lrclib.net |
 | Listening to verses and adhkar (kept afterwards) | cdn.islamic.network, everyayah.com, archive.org |
+| Whole surahs while it keeps reciting (only when each verse begins is kept) | mp3quran.net |
 | Corsair's iCUE file, only if you ask for it | corsairofficial.github.io |
 
 ## Is it really this code?
@@ -271,6 +272,7 @@ Flix Desk stands on the work of these people. Thank you.
 | Saheeh International | The English translation |
 | King Fahd Glorious Quran Printing Complex | Al-Tafsir al-Muyassar |
 | [Islamic Network](https://islamic.network) and [EveryAyah](https://everyayah.com) | The verses by 46 reciters |
+| [mp3quran.net](https://www.mp3quran.net) | Whole surahs, and when each verse begins in them |
 | [AlAdhan](https://aladhan.com) and [PrayTimes](https://praytimes.org) | Prayer times, and how they are calculated |
 | [Hisn al-Muslim](https://hisnmuslim.com) | The text of the adhkar |
 | [HadeethEnc.com](https://hadeethenc.com) | The hadiths, their explanation and translation, unchanged |

@@ -1066,7 +1066,7 @@
     },
     "screen": "",
     "activity": 50,
-    "saves": true,
+    "saves": false,
     "sound": false,
     "volume": 40,
     "language": "auto",

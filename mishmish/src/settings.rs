@@ -127,7 +127,7 @@ impl Default for Does {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { name: "مشمش".into(), size: 140, look: Look::default(), screen: String::new(), activity: 50, saves: true, sound: false, volume: 40, language: Language::Auto, does: Does::default(), notes: Notes::default() }
+        Self { name: "مشمش".into(), size: 140, look: Look::default(), screen: String::new(), activity: 50, saves: false, sound: false, volume: 40, language: Language::Auto, does: Does::default(), notes: Notes::default() }
     }
 }
 
