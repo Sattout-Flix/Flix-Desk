@@ -69,20 +69,47 @@ impl Panel {
             s.up.step = "new".into();
         }
         self.dirty.set(true);
+        // Asked before the last change here was saved: it would take that change back.
+        if !s.settings.is_null() && self.just_edited() {
+            return false;
+        }
+        let mut settings = all["settings"].clone();
+        if all["defaults"].is_object() {
+            crate::panel::shaped(&mut settings, &all["defaults"]);
+        }
         let kept = |k: &Value| [k["favorites"].clone(), k["khatma"].clone()];
         let screens = screens_of(&all["screens"]);
         let autostart = all["autostart"].as_bool().unwrap_or(false);
-        if s.settings == all["settings"] && s.autostart == autostart && s.screens == screens && kept(&s.kept) == kept(&all["kept"]) {
+        if s.settings == settings && s.autostart == autostart && s.screens == screens && kept(&s.kept) == kept(&all["kept"]) {
             return false;
         }
-        s.settings = all["settings"].clone();
+        s.settings = settings;
         s.defaults = all["defaults"].clone();
         s.autostart = autostart;
         s.installed = all["installed"].as_bool().unwrap_or(false);
         s.screens = screens;
         s.kept = if all["kept"].is_object() { all["kept"].clone() } else { Value::Object(Default::default()) };
         s.version = all["version"].as_str().unwrap_or("").into();
+        // Built again, the page has no card to choose a color open.
+        if !s.up.checking {
+            s.up.note = None;
+        }
+        drop(s);
+        self.close_picker();
         true
+    }
+
+    /// Something was changed here a moment ago, which may not be saved yet: that is 220 ms after.
+    fn just_edited(&self) -> bool {
+        self.edited.get().is_some_and(|t| t.elapsed().as_millis() < 500)
+    }
+
+    /// The settings after the program told a part of them: nothing in them is missing.
+    fn mend(s: &mut crate::panel::State) {
+        let crate::panel::State { settings, defaults, .. } = s;
+        if defaults.is_object() {
+            crate::panel::shaped(settings, defaults);
+        }
     }
 
     /// What `status` gives: how each part does, the devices, the keys taken. True if
@@ -123,7 +150,10 @@ impl Panel {
             }
             // Dragged on the desktop while this window is open.
             "desk" => {
-                self.state.borrow_mut().settings["desk"]["places"] = payload["desk"]["places"].clone();
+                let mut s = self.state.borrow_mut();
+                if s.settings["desk"].is_object() {
+                    s.settings["desk"]["places"] = payload["desk"]["places"].clone();
+                }
             }
             // The Start menu that was kept open.
             "held" => {
@@ -137,6 +167,7 @@ impl Panel {
                 let mut s = self.state.borrow_mut();
                 if s.settings["control"] != payload["control"] {
                     s.settings["control"] = payload["control"].clone();
+                    Self::mend(&mut s);
                     self.dirty.set(true);
                 }
             }
@@ -144,6 +175,7 @@ impl Panel {
                 let mut s = self.state.borrow_mut();
                 if s.settings["notch"] != *payload {
                     s.settings["notch"] = payload.clone();
+                    Self::mend(&mut s);
                     self.dirty.set(true);
                 }
             }
@@ -156,11 +188,14 @@ impl Panel {
                             s.settings[k] = v.clone();
                         }
                     }
+                    Self::mend(&mut s);
                     self.dirty.set(true);
                 }
             }
             "dock" => {
-                self.state.borrow_mut().settings["dock"] = payload.clone();
+                let mut s = self.state.borrow_mut();
+                s.settings["dock"] = payload.clone();
+                Self::mend(&mut s);
                 self.dirty.set(true);
             }
             "page" => {
@@ -193,7 +228,7 @@ impl Panel {
             return;
         }
         if id == "notch" {
-            if !item.is_empty() {
+            if crate::notch::TABS.iter().any(|(t, _)| *t == item) {
                 self.state.borrow_mut().notch_tab = item.into();
             }
         } else if let Ok(i) = item.parse::<i64>() {
@@ -292,11 +327,18 @@ impl Panel {
 
     /// Loaded again, as after a look or a backup was opened: built anew if it changed.
     pub(crate) fn reload(&self, then: impl FnOnce(&Panel) + 'static) {
-        self.ask("load", Value::Null, move |me, r| {
-            if let Ok(all) = r {
+        self.ask("load", Value::Null, move |me, r| match r {
+            Ok(all) => {
                 me.loaded(&all);
+                // Not taken, for a change just made here: asked again once that is saved.
+                if me.just_edited() {
+                    me.ask("later", serde_json::json!({ "ms": 700 }), |me, _| me.ask("load", Value::Null, |me, r| if let Ok(all) = r {
+                        me.loaded(&all);
+                    }));
+                }
+                then(me);
             }
-            then(me);
+            Err(e) => me.fail(&e),
         });
     }
 }

@@ -562,14 +562,14 @@ pub struct Shadow {
     pub color: Color,
 }
 
-pub fn parse_shadows(text: &str, current: Color) -> Option<Vec<Shadow>> {
+pub fn parse_shadows(text: &str, current: Color, em: f32) -> Option<Vec<Shadow>> {
     if text.trim() == "none" {
         return Some(Vec::new());
     }
-    split_top(text, ',').into_iter().map(|one| parse_shadow(one, current)).collect()
+    split_top(text, ',').into_iter().map(|one| parse_shadow(one, current, em)).collect()
 }
 
-pub fn parse_shadow(text: &str, current: Color) -> Option<Shadow> {
+pub fn parse_shadow(text: &str, current: Color, em: f32) -> Option<Shadow> {
     let mut s = Shadow { color: current, ..Default::default() };
     let mut numbers = Vec::new();
     for w in split_top(text.trim(), ' ').into_iter().filter(|w| !w.is_empty()) {
@@ -577,6 +577,8 @@ pub fn parse_shadow(text: &str, current: Color) -> Option<Shadow> {
             s.inset = true;
         } else if let Some(Length::Px(v)) = parse_length(w) {
             numbers.push(v);
+        } else if let Some(Length::Em(v)) = parse_length(w) {
+            numbers.push(v * em);
         } else {
             s.color = parse_color(w, current)?;
         }
@@ -606,7 +608,7 @@ pub fn parse_filters(text: &str, current: Color) -> Option<Vec<Filter>> {
         let (name, inner) = f.split_once('(')?;
         let inner = inner.strip_suffix(')')?;
         out.push(match name {
-            "drop-shadow" => Filter::DropShadow(parse_shadow(inner, current)?),
+            "drop-shadow" => Filter::DropShadow(parse_shadow(inner, current, 16.0)?),
             "hue-rotate" => Filter::HueRotate(parse_angle(inner)?),
             "saturate" => Filter::Saturate(parse_number(inner)?),
             "brightness" => Filter::Brightness(parse_number(inner)?),
@@ -729,7 +731,7 @@ mod tests {
 
     #[test]
     fn shadows_and_times() {
-        let s = parse_shadows("inset 0 1px 0 rgba(255,255,255,.07), 0 8px 24px rgba(0,0,0,.18)", Color::BLACK).unwrap();
+        let s = parse_shadows("inset 0 1px 0 rgba(255,255,255,.07), 0 8px 24px rgba(0,0,0,.18)", Color::BLACK, 16.0).unwrap();
         assert!(s[0].inset && s[1].blur == 24.0 && s[1].y == 8.0);
         assert_eq!(parse_time(".25s"), Some(0.25));
         assert!((Easing::EASE.at(0.5) - 0.8024).abs() < 0.01);

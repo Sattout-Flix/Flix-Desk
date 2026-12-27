@@ -56,7 +56,7 @@ impl Shot {
                 let was = SelectObject(dc, bitmap as _);
                 if BitBlt(dc, 0, 0, w, h, screen, left, top, SRCCOPY | CAPTUREBLT) != 0 {
                     GdiFlush();
-                    let bgra = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
+                    let bgra = std::slice::from_raw_parts(bits as *const u8, w as usize * h as usize * 4).to_vec();
                     shot = Some(Shot { left, top, w, h, bgra });
                 }
                 SelectObject(dc, was);
@@ -74,7 +74,7 @@ impl Shot {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return None;
         }
-        let i = ((y * self.w + x) * 4) as usize;
+        let i = (y as usize * self.w as usize + x as usize) * 4;
         Some([self.bgra[i + 2], self.bgra[i + 1], self.bgra[i]])
     }
 }
@@ -277,6 +277,7 @@ fn finish(color: Option<[u8; 3]>) {
     unsafe {
         KillTimer(open.window, LOOK);
         ReleaseCapture();
+        // None when the window it lies over went first, and took it along.
         DestroyWindow(open.window);
         SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
     }

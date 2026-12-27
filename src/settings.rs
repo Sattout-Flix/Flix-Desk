@@ -22,6 +22,8 @@ pub struct Settings {
     pub updates: bool,
     /// The version whose news were read.
     pub seen: String,
+    /// What was added (ui/added.json) and has been visited: no red dot leads there any more.
+    pub visited: Vec<String>,
     /// The size of the words in the panel, in percent of what suits the screen.
     pub window_size: u32,
     /// The size of the panel itself, in its page's pixels.
@@ -623,6 +625,12 @@ fn same_kind(base: &Value, value: &mut Value) {
     }
 }
 
+/// All that ui/added.json tells of: nothing is new to who starts today.
+fn added() -> Vec<String> {
+    let all: Value = serde_json::from_str(include_str!("../ui/added.json")).expect("added.json");
+    all.as_object().into_iter().flatten().flat_map(|(_, list)| list.as_array().into_iter().flatten()).filter_map(|a| Some(a["id"].as_str()?.to_owned())).collect()
+}
+
 impl Settings {
     pub fn defaults() -> Self {
         serde_json::from_value(look(true)).expect("fresh.json")
@@ -635,7 +643,7 @@ impl Settings {
         given.get("first")?.as_bool().filter(|first| *first)?;
         let mut all = look(true);
         merge(&mut all, given);
-        Self::from_value(all).ok()
+        Self::from_value(all).ok().map(|s| Self { visited: added(), ..s })
     }
 
     pub fn from_value(mut value: Value) -> Result<Self, String> {
@@ -764,7 +772,7 @@ impl Settings {
     pub fn load(path: &Path) -> Self {
         if !path.exists() {
             // The first start. There is nothing new to tell.
-            let new = Self { seen: env!("CARGO_PKG_VERSION").into(), ..Self::defaults() };
+            let new = Self { seen: env!("CARGO_PKG_VERSION").into(), visited: added(), ..Self::defaults() };
             let _ = new.save(path);
             return new;
         }
@@ -1014,6 +1022,27 @@ mod tests {
         assert_eq!((n.number("place", "x"), n.number("water", "goal"), n.number("water", "glass"), n.flag("small", "music")), (0.5, 2500.0, 250.0, true));
         let again = Settings::from_value(serde_json::to_value(&s).unwrap()).unwrap();
         assert!(again.notch == s.notch);
+    }
+
+    #[test]
+    fn a_dot_leads_to_what_an_update_added() {
+        let all = added();
+        assert!(all.iter().any(|id| id == "desk.joined"));
+        assert!(all.iter().enumerate().all(|(i, id)| !all[..i].contains(id)), "each id once");
+        // To who starts today nothing is new, from the setup or without it.
+        assert_eq!(Settings::first(br#"{"lang":"en","first":true}"#).unwrap().visited, all);
+        // To who had an older version all of it is.
+        assert!(Settings::read(br#"{"lang":"ar","seen":"2.14.1"}"#).unwrap().0.visited.is_empty());
+        // Each leads to a page and a row that are there, in both languages.
+        let pages = [include_str!("../ui/app.js"), include_str!("../ui/panel-desk.js"), include_str!("../ui/panel-notch.js"), include_str!("../ui/panel-mishmish.js")].concat();
+        let told: Value = serde_json::from_str(include_str!("../ui/added.json")).unwrap();
+        for a in told.as_object().unwrap().values().flat_map(|l| l.as_array().unwrap()) {
+            let page = a["at"].as_str().unwrap().split(':').next().unwrap();
+            assert!(pages.contains(&format!("'{page}'")), "{a}");
+            // Notchi's page writes its words without the "o.".
+            let row = a["row"].as_str().unwrap();
+            assert!([row, row.trim_start_matches("o."), row.trim_start_matches("m.")].iter().any(|k| pages.matches(&format!("'{k}'")).count() >= 2), "{row}");
+        }
     }
 
     #[test]

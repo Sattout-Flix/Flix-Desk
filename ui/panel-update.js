@@ -8,7 +8,7 @@ const UPDATE_TEXT = {
     updates: 'التحديث التلقائي', 'updates.note': 'يتحقق تلقائيًا من وجود نسخة جديدة. لا ينزل شيء قبل أن تضغط',
     check: 'نسخة البرنامج', 'check.do': 'ابحث عن تحديث', 'check.wait': 'جارٍ التحقق…', 'check.none': 'لديك آخر نسخة', 'check.fail': 'تعذّر الوصول إلى صفحة التحديث. تحقق من الإنترنت',
     'check.back': v => `لم تعمل النسخة \u200e${v}\u200e على جهازك، فعادت نسختك القديمة مع إعداداتها`,
-    'news.title': 'ما الجديد', 'news.version': v => `النسخة \u200e${v}\u200e`, 'news.ok': 'حسنًا، لنبدأ',
+    'news.title': 'ما الجديد', 'news.version': v => `النسخة \u200e${v}\u200e`, 'news.ok': 'حسنًا، لنبدأ', 'dot.new': 'جديد',
   },
   en: {
     'up.new': v => `Update available: ${v}`, 'up.do': 'Update now', 'up.load': 'Downloading the update…', 'up.end': 'Installing the update. Flix Desk closes and comes back by itself',
@@ -17,7 +17,7 @@ const UPDATE_TEXT = {
     updates: 'Look for updates', 'updates.note': 'Tells you about new versions. Nothing is downloaded before you press the button',
     check: 'Version', 'check.do': 'Look for a new one', 'check.wait': 'Looking…', 'check.none': 'You have the latest version', 'check.fail': "Couldn't reach the update page. Check your internet",
     'check.back': v => `Version ${v} didn't start on this computer, so your old one came back with its settings`,
-    'news.title': "What's new", 'news.version': v => `Version ${v}`, 'news.ok': 'Got it',
+    'news.title': "What's new", 'news.version': v => `Version ${v}`, 'news.ok': 'Got it', 'dot.new': 'New',
   },
 };
 const UPDATE_ICON = {
@@ -99,7 +99,7 @@ async function news(asked) {
   const older = Object.keys(all).filter(v => newer(up.mine, v) && (asked || from && newer(v, from)));
   const read = () => { S.seen = up.mine; changed(true); };
   if (!list) return read();
-  const close = () => { shade.classList.add('gone'); watch.disconnect(); setTimeout(() => shade.remove(), 200); read(); };
+  const close = () => { shade.classList.add('gone'); watch.disconnect(); setTimeout(() => { shade.remove(); dots(); }, 200); read(); };
   const button = h('button', { className: 'go', textContent: t('news.ok'), onclick: close });
   const entries = list => list.map(([k, title, text]) => h('li', {}, h('div', { className: 'mod-badge', html: icon(k) }), h('div', {}, h('b', { textContent: title }), h('span', { textContent: text }))));
   const box = h('div', { className: 'news-list', tabIndex: 0 }, h('ul', {}, ...entries(list)), ...older.flatMap(v => [h('h3', { textContent: t('news.version', v) }), h('ul', {}, ...entries(all[v][lang]))]));
@@ -113,6 +113,30 @@ async function news(asked) {
       box, button));
   $('.app').append(shade);
   button.focus({ focusVisible: false });
+}
+
+/// What each version added to these pages (added.json): a red dot leads to it, in the
+/// menu, on its tab and beside its row. Who has been there once has found it: the
+/// first two go, the one beside the row when that place is left.
+let added = [], shown = new Set();
+const addedRead = async () => {
+  const all = await fetch('added.json').then(r => r.json()).catch(() => ({}));
+  added = Object.values(all).flat().map(a => { const [page, part] = a.at.split(':'); return { ...a, page, part }; });
+};
+function dots() {
+  if (!S || !added.length) return;
+  const open = { desk: deskItem, notch: notchTab, mishmish: friendTab }, here = a => a.page === page && (!a.part || a.part === open[page]);
+  const seen = S.visited ??= [], found = added.filter(a => here(a) && !seen.includes(a.id));
+  shown = new Set(added.filter(a => here(a) && (shown.has(a.id) || found.includes(a))).map(a => a.id));
+  // Not under the card with the news.
+  if (found.length && !$('.news')) { seen.push(...found.map(a => a.id)); changed(true); }
+  const left = added.filter(a => !seen.includes(a.id));
+  const mark = (el, on) => { el.classList.toggle('new', on); el.ariaDescription = on ? t('dot.new') : null; };
+  document.querySelectorAll('.nav').forEach(b => mark(b, left.some(a => a.page === b.value)));
+  document.querySelectorAll('#notch .tab, #mishmish .tab').forEach(b => mark(b, left.some(a => a.part === b.value && a.page === b.closest('.page').id)));
+  document.querySelectorAll('#desk [data-item]').forEach(c => mark(c, left.some(a => a.page === 'desk' && a.part === c.dataset.item)));
+  const names = added.filter(a => shown.has(a.id)).map(a => t(a.row));
+  document.querySelectorAll('#' + page + ' .row').forEach(r => mark(r, names.includes($('.label b', r)?.textContent)));
 }
 
 /// From app.js, which has what this needs.

@@ -3,6 +3,7 @@
 //! window: what it says and does is in mind.rs, what is on its pages in
 //! pages.rs, and its shape and eyes in shape.rs.
 mod mind;
+pub use mind::sound;
 pub use mind::accents;
 mod pages;
 mod room;

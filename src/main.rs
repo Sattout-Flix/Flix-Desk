@@ -620,7 +620,12 @@ async fn import(app: AppHandle) -> Result<bool, String> {
     if !value.is_object() || value.get("taskbar").is_none() {
         return Err("not a Flix Desk file".into());
     }
-    change(&app, Settings::from_value(value)?).map(|_| true)
+    let mut new = Settings::from_value(value)?;
+    // An older copy knows less of what was visited here.
+    new.visited.extend(app.state::<App>().settings().visited);
+    new.visited.sort();
+    new.visited.dedup();
+    change(&app, new).map(|_| true)
 }
 
 /// Everything back to Windows' own look, then the end. Asked for again while it
@@ -635,6 +640,7 @@ fn quit(app: &AppHandle) {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide();
         }
+        native::close();
         let state = app.state::<App>();
         state.control.stop();
         state.friend.stop();

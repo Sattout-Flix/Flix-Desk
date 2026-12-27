@@ -95,6 +95,7 @@ pub enum Cursor {
     Text,
     Grab,
     Grabbing,
+    Cross,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +212,10 @@ pub struct Style {
     pub opacity: f32,
     pub filters: Rc<Vec<Filter>>,
     pub backdrop: Rc<Vec<Filter>>,
+    /// `will-change: transform`: it has a layer of its own in the browser.
+    pub moves: bool,
+    /// The color of the thin bar at its side where it scrolls (scrollbar-width: thin).
+    pub bar: Option<Color>,
     pub mask: Rc<Vec<Layer>>,
     pub mask_exclude: bool,
     pub transform: Rc<Vec<Transform>>,
@@ -305,6 +310,8 @@ impl Default for Style {
             opacity: 1.0,
             filters: Rc::default(),
             backdrop: Rc::default(),
+            moves: false,
+            bar: None,
             mask: Rc::default(),
             mask_exclude: false,
             transform: Rc::default(),
@@ -1308,6 +1315,7 @@ impl Styler {
                     "text" => Cursor::Text,
                     "grab" => Cursor::Grab,
                     "grabbing" => Cursor::Grabbing,
+                    "crosshair" => Cursor::Cross,
                     "inherit" => parent.cursor,
                     _ => Cursor::Default,
                 }
@@ -1331,15 +1339,21 @@ impl Styler {
                 }
             }
             "box-shadow" => {
-                let key = (v.to_string(), color_key(current));
-                s.shadows = self.cache.borrow_mut().shadows.entry(key).or_insert_with(|| Rc::new(parse_shadows(v, current).unwrap_or_default())).clone();
+                // In ems it goes by the size of the words, which a kept one does not tell.
+                let key = (if v.contains("em") { format!("{v}|{}", s.font_size) } else { v.to_string() }, color_key(current));
+                let em = s.font_size;
+                s.shadows = self.cache.borrow_mut().shadows.entry(key).or_insert_with(|| Rc::new(parse_shadows(v, current, em).unwrap_or_default())).clone();
             }
-            "text-shadow" => s.text_shadow = Rc::new(parse_shadows(v, current).unwrap_or_default()),
+            "text-shadow" => s.text_shadow = Rc::new(parse_shadows(v, current, s.font_size).unwrap_or_default()),
             "opacity" => s.opacity = parse_number(v).unwrap_or(1.0),
             "filter" => {
                 let key = (v.to_string(), color_key(current));
                 s.filters = self.cache.borrow_mut().filters.entry(key).or_insert_with(|| Rc::new(parse_filters(v, current).unwrap_or_default())).clone();
             }
+            "scrollbar-width" => s.bar = (v == "thin").then_some(s.bar.unwrap_or(current)),
+            // Its bar, and the ground under it, of which there is none here.
+            "scrollbar-color" => s.bar = crate::css::split_top(v, ' ').first().and_then(|c| parse_color(c, current)),
+            "will-change" => s.moves = v.contains("transform"),
             "backdrop-filter" | "-webkit-backdrop-filter" => s.backdrop = Rc::new(parse_filters(v, current).unwrap_or_default()),
             "mask" | "-webkit-mask" => {
                 // The shorthand sets how its layers go together too: exclude (or xor) among a layer's words.

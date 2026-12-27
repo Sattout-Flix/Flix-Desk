@@ -18,7 +18,7 @@ pub(crate) const CHOSEN_WORDS: skia_safe::Color = skia_safe::Color::WHITE;
 
 pub(super) struct Editing {
     /// The field, by its key.
-    key: u64,
+    pub(super) key: u64,
     /// Its value now.
     text: String,
     /// Where the caret is, and where the choice began, as byte offsets in the value.
@@ -237,7 +237,8 @@ impl Scene {
             self.blur();
             self.leave_focused();
             let value = self.editor_of(n).map(|ed| self.tree.nodes[ed].kids.iter().filter_map(|&t| self.tree.nodes[t].el.text.clone()).collect::<String>()).unwrap_or_default();
-            let long_ago = Instant::now() - std::time::Duration::from_secs(10);
+            // None so long ago when the computer was just started.
+            let long_ago = Instant::now().checked_sub(std::time::Duration::from_secs(10)).unwrap_or_else(Instant::now);
             self.edit = Some(Editing { key, text: value.clone(), caret: value.len(), anchor: value.len(), page: value.clone(), put: value.clone(), told: value, adopt: false, since: Instant::now(), selecting: false, presses: (long_ago, 0.0, 0.0, 0), high: None, shown: true, active: true });
             self.states.focus = Some(key);
             self.states.focus_visible = true;
@@ -401,18 +402,36 @@ impl Scene {
     /// A key, to what has the focus: the page hears it first and may take it; a field then
     /// does what the key does there.
     pub(super) fn focus_key(&mut self, code: u32) -> bool {
-        let key = self.edit.as_ref().map(|e| e.key).or(self.focused);
-        let Some(n) = key.and_then(|k| self.tree.nodes.iter().position(|n| n.key == k && !n.is_text())) else {
-            return false;
-        };
-        if let Some(f) = self.tree.nodes[n].el.on_key.clone() {
+        let on = self.with_focus();
+        // The one that has the focus, or what holds it.
+        let mut hears = on;
+        while let Some(n) = hears.filter(|&n| self.tree.nodes[n].el.on_key.is_none()) {
+            hears = self.tree.nodes[n].parent;
+        }
+        if let Some(f) = hears.and_then(|n| self.tree.nodes[n].el.on_key.clone()) {
             f(&Event::Key(code));
             let taken = crate::dom::key_taken();
             if self.blur_if_asked() || taken {
                 return true;
             }
         }
-        self.edit.is_some() && self.edit_key(code)
+        if code == 0x09 && !crate::host::held(0x11) && !crate::host::held(0x12) {
+            return self.tab(crate::host::held(0x10));
+        }
+        if self.edit.is_some() { self.edit_key(code) } else { self.press_key(code) }
+    }
+
+    /// All the field holds is chosen, as Tab to a field does; not in one of many lines.
+    pub(super) fn choose_all(&mut self) {
+        let Some(n) = self.field() else { return };
+        if self.tree.nodes[n].el.tag == "textarea" {
+            return;
+        }
+        if let Some(e) = &mut self.edit {
+            e.anchor = 0;
+            e.caret = e.text.len();
+        }
+        self.mark_field();
     }
 
     /// The page asked for the focus to go (blur_soon): it goes. True when it was asked.
@@ -589,7 +608,9 @@ impl Scene {
         if number {
             with.retain(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'));
         }
-        if let Some(most) = most {
+        {
+            // As many as the browser lets a field hold, when it says nothing itself.
+            let most = most.unwrap_or(524_288);
             let left = most.saturating_sub(e.text.encode_utf16().count() - e.text[a..b].encode_utf16().count());
             let mut units = 0;
             with = with.chars().take_while(|c| {

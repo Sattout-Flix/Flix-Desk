@@ -4,6 +4,7 @@ use crate::dom::El;
 use crate::scene::Scene;
 use crate::style::Cursor;
 use skia_safe::{surfaces, Surface};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::*;
@@ -52,13 +53,38 @@ impl Room {
     }
 }
 
-/// A picture to paint the page in: in half floats, as the browser paints on the
-/// graphics card, so that what is faint, as the edge of a shadow, is rounded
-/// as there and not cut off; and with the contrast and gamma that words get there.
+/// A picture to paint the page in: in the screen's own bytes, as the browser has it (and only
+/// there does Skia give letters the colored edges of ClearType); with the contrast and gamma
+/// that words get there.
 pub fn canvas_for(w: i32, h: i32) -> Option<Surface> {
+    canvas_with(w, h, letters())
+}
+
+/// As canvas_for, for a picture that is laid over others: no colored edges on what is
+/// see-through, as the browser has none in its layers.
+pub fn canvas_over(w: i32, h: i32) -> Option<Surface> {
+    canvas_with(w, h, skia_safe::PixelGeometry::Unknown)
+}
+
+/// How the edges of letters are smoothed, as Windows is set (ClearType) and the browser
+/// follows it: with the screen's own red, green and blue in this order, or gray.
+fn letters() -> skia_safe::PixelGeometry {
+    let ask = |what: u32| {
+        let mut is = 0u32;
+        (unsafe { SystemParametersInfoW(what, 0, (&raw mut is).cast(), 0) } != 0).then_some(is)
+    };
+    match (ask(SPI_GETFONTSMOOTHING), ask(SPI_GETFONTSMOOTHINGTYPE), ask(SPI_GETFONTSMOOTHINGORIENTATION)) {
+        (Some(on), Some(FE_FONTSMOOTHINGCLEARTYPE), order) if on != 0 => {
+            if order == Some(FE_FONTSMOOTHINGORIENTATIONBGR) { skia_safe::PixelGeometry::BGRH } else { skia_safe::PixelGeometry::RGBH }
+        }
+        _ => skia_safe::PixelGeometry::Unknown,
+    }
+}
+
+fn canvas_with(w: i32, h: i32, letters: skia_safe::PixelGeometry) -> Option<Surface> {
     let number = |name: &str, or: f32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
-    let props = skia_safe::SurfaceProps::new_with_text_properties(skia_safe::SurfacePropsFlags::default(), skia_safe::PixelGeometry::Unknown, number("FLIXUI_CONTRAST", 1.0), number("FLIXUI_GAMMA", 2.2));
-    surfaces::raster(&skia_safe::ImageInfo::new((w, h), skia_safe::ColorType::RGBAF16, skia_safe::AlphaType::Premul, None), None, Some(&props))
+    let props = skia_safe::SurfaceProps::new_with_text_properties(skia_safe::SurfacePropsFlags::default(), letters, number("FLIXUI_CONTRAST", 1.0), number("FLIXUI_GAMMA", 2.2));
+    surfaces::raster(&skia_safe::ImageInfo::new((w, h), skia_safe::ColorType::BGRA8888, skia_safe::AlphaType::Premul, None), None, Some(&props))
 }
 
 /// The page's picture as the screen takes it: blue, green, red, in bytes.
@@ -132,6 +158,64 @@ struct Host {
     owed: bool,
     /// The picture in the bytes the screen takes.
     screen: Vec<u8>,
+    /// What the window itself is to do once the page is let go (`with`).
+    follows: Follows,
+}
+
+/// What a change of the page asks of the window. Windows answers these by calling the
+/// window's procedure again, at once, so they are never done while the page is held.
+#[derive(Default)]
+struct Follows {
+    /// Its edge dark or light.
+    dark: Option<bool>,
+    /// Its place and size.
+    place: Option<(i32, i32, i32, i32)>,
+}
+
+/// The window's own data: Windows may call its procedure while it is at work already.
+type Held = RefCell<Host>;
+
+thread_local! {
+    /// What Windows told while the page was held, to be done after: painted, sized, asked to build again.
+    static LATE: Cell<(bool, bool, bool)> = const { Cell::new((false, false, false)) };
+}
+
+/// Does something with the page, and then what follows from it in the window. None when
+/// the page is held already, by a call that this one came in the middle of.
+fn with<R>(window: HWND, held: &Held, f: impl FnOnce(&mut Host) -> R) -> Option<R> {
+    let (out, follows) = {
+        let mut host = held.try_borrow_mut().ok()?;
+        let out = f(&mut host);
+        (out, std::mem::take(&mut host.follows))
+    };
+    if let Some(dark) = follows.dark {
+        edges(window, dark);
+    }
+    if let Some((x, y, cx, cy)) = follows.place {
+        unsafe { SetWindowPos(window, std::ptr::null_mut(), x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+    let (paint, size, wake) = LATE.take();
+    if size {
+        if let Ok(mut host) = held.try_borrow_mut() {
+            host.fit(window);
+        }
+    }
+    unsafe {
+        if paint || size {
+            InvalidateRect(window, std::ptr::null(), 0);
+        }
+        if wake {
+            PostMessageW(window, WAKE, 0, 0);
+            PostMessageW(window, crate::files::FILES, 0, 0);
+        }
+    }
+    Some(out)
+}
+
+/// What came while the page was held is done after.
+fn later(paint: bool, size: bool, wake: bool) {
+    let l = LATE.get();
+    LATE.set((l.0 | paint, l.1 | size, l.2 | wake));
 }
 
 const TICK: usize = 1;
@@ -145,6 +229,8 @@ const BLINK: usize = 4;
 const PREPARE: usize = 5;
 /// A while after what slid came to rest, all of it is painted again as it is.
 const SETTLE: usize = 6;
+/// The pointer rests on what has a title (tip.rs).
+const TITLE: usize = 7;
 /// The next frame, when the screen is about to show one: sent by the loop.
 const FRAME_NOW: u32 = WM_APP + 3;
 
@@ -194,6 +280,24 @@ pub fn wake() {
     }
 }
 
+/// The last window went, and no other was opened since.
+static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn gone() -> bool {
+    GONE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// One is being opened, though there is no window yet.
+pub(crate) fn coming() {
+    GONE.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the open window is down on the taskbar.
+pub fn small() -> bool {
+    let w = window();
+    !w.is_null() && unsafe { IsIconic(w) } != 0
+}
+
 /// The open window, for the program (as the owner of its dialogs); null when none is.
 pub fn window() -> HWND {
     WINDOW.load(std::sync::atomic::Ordering::Relaxed) as HWND
@@ -216,7 +320,8 @@ pub fn close() {
 pub fn minimize() {
     let w = OPEN.get();
     if !w.is_null() {
-        unsafe { ShowWindow(w, SW_MINIMIZE) };
+        // Asked, not done at once: the page that asks is still at work on the press.
+        unsafe { PostMessageW(w, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0) };
     }
 }
 
@@ -238,27 +343,35 @@ pub fn run(title: &str, page: Page) {
         c.hCursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
         c.hIcon = LoadIconW(instance, 1 as _);
         RegisterClassExW(&c);
-        let host = Box::into_raw(Box::new(Host { size: (page.size)(), dark: (page.dark)(), page, surface: None, tracking: false, zoom: 1.0, before: (0, 0), whole: true, started: std::time::Instant::now(), touched: 0.0, ticking: false, took_alt: false, framing: false, sizing: false, owed: false, screen: Vec::new() }));
+        let mut host = Host { size: (page.size)(), dark: (page.dark)(), page, surface: None, tracking: false, zoom: 1.0, before: (0, 0), whole: true, started: std::time::Instant::now(), touched: 0.0, ticking: false, took_alt: false, framing: false, sizing: false, owed: false, screen: Vec::new(), follows: Follows::default() };
         // What scrolls far slides as a picture of its own, as the browser composites it.
-        (*host).page.scene.set_layers(std::env::var_os("FLIXUI_NOLAYER").is_none());
-        let window = CreateWindowExW(0, class.as_ptr(), wide(title).as_ptr(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), instance, host as _);
+        host.page.scene.set_layers(std::env::var_os("FLIXUI_NOLAYER").is_none());
+        let dark = host.dark;
+        let held: Rc<Held> = Rc::new(RefCell::new(host));
+        // The window has its own hold on it, till it is destroyed.
+        let given = Rc::into_raw(held.clone());
+        let window = CreateWindowExW(0, class.as_ptr(), wide(title).as_ptr(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), instance, given as _);
         if window.is_null() {
-            drop(Box::from_raw(host));
+            drop(Rc::from_raw(given));
             return;
         }
         OPEN.set(window);
         WINDOW.store(window as usize, std::sync::atomic::Ordering::Relaxed);
+        // What was told since the page was first built, when there was no window to wake.
+        PostMessageW(window, WAKE, 0, 0);
         // Files dragged from outside, as onto the webview.
-        crate::files::register(window);
+        let _ole = crate::files::register(window);
         let round = DWMWCP_ROUND;
         DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const round).cast(), 4);
-        edges(window, (*host).dark);
+        edges(window, dark);
         let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
         DwmExtendFrameIntoClientArea(window, &margins);
         // As large as it was left, in the middle of the screen.
         if let Some((room, area)) = Room::of(window) {
-            (*host).zoom = room.zoom(((*host).page.size)());
-            let (w, h) = room.pixels((*host).page.opened, (*host).zoom);
+            let (w, h) = with(window, &held, |host| {
+                host.zoom = room.zoom(host.size);
+                room.pixels(host.page.opened, host.zoom)
+            }).unwrap_or((PANEL.0 as i32, PANEL.1 as i32));
             let x = area.left + ((area.right - area.left) - w) / 2;
             let y = area.top + ((area.bottom - area.top) - h) / 2;
             SetWindowPos(window, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -267,7 +380,9 @@ pub fn run(title: &str, page: Page) {
         let timer = windows_sys::Win32::System::Threading::CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), windows_sys::Win32::System::Threading::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, windows_sys::Win32::System::Threading::TIMER_ALL_ACCESS);
         FRAMES.set(timer);
         ShowWindow(window, SW_SHOW);
-        (*host).keep_moving(window);
+        with(window, &held, |host| host.keep_moving(window));
+        // From here only the window holds it: it goes with it.
+        drop(held);
         let mut msg: MSG = std::mem::zeroed();
         'run: loop {
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -295,6 +410,8 @@ pub fn run(title: &str, page: Page) {
             CloseHandle(timer);
         }
     }
+    // Skia keeps glyphs and pictures for the next paint: there is none.
+    skia_safe::graphics::purge_all_caches();
 }
 
 /// The window's edge and its frame, dark or light.
@@ -323,6 +440,11 @@ impl Host {
     }
 
     fn fit(&mut self, window: HWND) {
+        // By the screen alone, not by how large the words are chosen to be.
+        let fine = unsafe { GetDpiForWindow(window) } >= 144;
+        if self.page.scene.fine.replace(fine) != fine {
+            self.surface = None;
+        }
         let (w, h) = client(window);
         if w > 0 && h > 0 {
             let scale = self.scale(window);
@@ -338,7 +460,7 @@ impl Host {
         }
         let fresh = self.surface.as_ref().is_none_or(|s| s.width() != w || s.height() != h);
         if fresh {
-            self.surface = canvas_for(w, h);
+            self.surface = self.page.scene.canvas(w, h);
         }
         let mut damage = self.page.scene.take_damage();
         let Some(surface) = self.surface.as_mut() else { return };
@@ -392,6 +514,11 @@ impl Host {
     /// Someone did something in the window: what moves after a touch moves again.
     fn touch(&mut self, window: HWND) {
         self.touched = self.now();
+        self.tick_on(window);
+    }
+
+    /// The page is asked what goes on as time goes, until it needs that no more.
+    fn tick_on(&mut self, window: HWND) {
         if !self.ticking {
             self.ticking = true;
             unsafe { SetTimer(window, TICK, 50, None) };
@@ -422,13 +549,22 @@ impl Host {
 
     /// A frame: the page built again if the pointer moved what it follows, what
     /// moves a step further, and shown at once; then the next, or rest.
-    fn frame(&mut self, window: HWND) {
-        if std::mem::take(&mut self.owed) {
-            self.refresh();
-        }
-        let more = self.page.scene.tick();
-        self.show(window);
+    fn frame(window: HWND, held: &Held) {
+        let more = with(window, held, |host| {
+            if std::mem::take(&mut host.owed) {
+                host.refresh();
+            }
+            let more = host.page.scene.tick();
+            host.show(window);
+            more
+        });
+        let Some(more) = more else { return };
         unsafe { UpdateWindow(window) };
+        with(window, held, |host| host.framed(window, more));
+    }
+
+    /// A frame was shown: the next is waited for while something moves.
+    fn framed(&mut self, window: HWND, more: bool) {
         if more {
             self.next_frame(window);
         } else {
@@ -467,22 +603,15 @@ impl Host {
         }
     }
 
-    /// The page asked for a color from the screen: what it has now is painted and shown
-    /// first (the card out of the way), then the loupe opens.
-    fn pick_from_screen(&mut self, window: HWND) {
-        if let Some(done) = crate::dom::take_screen_pick() {
-            unsafe {
-                UpdateWindow(window);
-                DwmFlush();
-            }
-            crate::dropper::open(window, done);
-        }
-    }
-
     /// Built again from the program's state, after something was done in it.
     fn refresh(&mut self) {
         let root = (self.page.render)();
+        let colored = self.page.scene.colored();
         self.page.scene.set(root);
+        // All words get other edges: on a canvas of the other kind.
+        if self.page.scene.colored() != colored {
+            self.surface = None;
+        }
         self.follow();
     }
 
@@ -496,7 +625,7 @@ impl Host {
         let dark = (self.page.dark)();
         if dark != self.dark {
             self.dark = dark;
-            edges(window, dark);
+            self.follows.dark = Some(dark);
             self.whole = true;
         }
         let size = (self.page.size)();
@@ -515,8 +644,29 @@ impl Host {
         if (cx, cy) != (w, h) && unsafe { IsIconic(window) == 0 && IsZoomed(window) == 0 } {
             let x = ((r.left + r.right - cx) / 2).min(area.right - cx).max(area.left);
             let y = ((r.top + r.bottom - cy) / 2).min(area.bottom - cy).max(area.top);
-            unsafe { SetWindowPos(window, std::ptr::null_mut(), x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE) };
+            self.follows.place = Some((x, y, cx, cy));
         }
+    }
+
+    /// Built again if what was done asks for it, and shown.
+    fn done(&mut self, window: HWND) {
+        if self.page.dirty.take() {
+            self.refresh();
+        }
+        self.show(window);
+        self.keep_moving(window);
+    }
+}
+
+/// The page asked for a color from the screen: what it has now is painted and shown
+/// first (the card out of the way), then the loupe opens.
+fn pick_from_screen(window: HWND) {
+    if let Some(done) = crate::dom::take_screen_pick() {
+        unsafe {
+            UpdateWindow(window);
+            DwmFlush();
+        }
+        crate::dropper::open(window, done);
     }
 }
 
@@ -526,11 +676,33 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
         return DefWindowProcW(window, message, w, l);
     }
-    let host = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Host;
-    if host.is_null() {
+    let given = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Held;
+    if given.is_null() {
         return DefWindowProcW(window, message, w, l);
     }
-    let host = &mut *host;
+    // A hold of this call's own: the window may go while it is at work.
+    Rc::increment_strong_count(given);
+    let held = Rc::from_raw(given);
+    if message == WM_DESTROY {
+        crate::files::revoke(window);
+        crate::tip::gone();
+        OPEN.set(std::ptr::null_mut());
+        GONE.store(true, std::sync::atomic::Ordering::SeqCst);
+        WINDOW.store(0, std::sync::atomic::Ordering::Relaxed);
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        drop(Rc::from_raw(given));
+        PostQuitMessage(0);
+        return 0;
+    }
+    match handle(window, &held, message, w, l) {
+        Some(done) => done,
+        None => DefWindowProcW(window, message, w, l),
+    }
+}
+
+/// What the window does with a message; None when Windows does with it what it always does.
+/// The page is held (`with`) only while no call of Windows' can come back here.
+unsafe fn handle(window: HWND, held: &Held, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match message {
         // All of the window is the page's; when it fills the screen, Windows' edge stays off it.
         WM_NCCALCSIZE if w != 0 => {
@@ -544,7 +716,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 r.right -= frame;
                 r.bottom -= frame;
             }
-            return 0;
+            Some(0)
         }
         WM_NCHITTEST => {
             let (sx, sy) = xy(l);
@@ -567,307 +739,379 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     _ => HTCLIENT,
                 };
                 if hit != HTCLIENT {
-                    return hit as LRESULT;
+                    return Some(hit as LRESULT);
                 }
             }
-            if host.page.scene.drags(p.x as f32, p.y as f32) {
-                return HTCAPTION as LRESULT;
-            }
-            return HTCLIENT as LRESULT;
+            let drags = with(window, held, |host| host.page.scene.drags(p.x as f32, p.y as f32)).unwrap_or(false);
+            Some(if drags { HTCAPTION } else { HTCLIENT } as LRESULT)
         }
         WM_GETMINMAXINFO => {
             let info = &mut *(l as *mut MINMAXINFO);
-            let by = host.scale(window) as f64;
+            let by = with(window, held, |host| host.scale(window))? as f64;
             info.ptMinTrackSize = POINT { x: (LEAST.0 as f64 * by).round() as i32, y: (LEAST.1 as f64 * by).round() as i32 };
-            return 0;
+            Some(0)
         }
         WM_SIZE => {
-            if w as u32 != SIZE_MINIMIZED {
-                host.fit(window);
-                { host.show(window); host.keep_moving(window); }
-            } else {
-                // Not seen: what was kept to slide goes, and is made again when it is.
-                host.page.scene.forget_layer();
+            let done = with(window, held, |host| {
+                if w as u32 != SIZE_MINIMIZED {
+                    host.fit(window);
+                    host.show(window);
+                    host.keep_moving(window);
+                } else {
+                    // Not seen: what was kept to slide goes, and the picture, and are made again when it is.
+                    host.page.scene.forget_layer();
+                    host.page.scene.trim();
+                    host.surface = None;
+                    host.screen = Vec::new();
+                }
+            });
+            if done.is_none() {
+                later(true, true, false);
             }
-            return 0;
+            Some(0)
         }
         WM_DPICHANGED => {
             let r = &*(l as *const RECT);
             SetWindowPos(window, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-            host.fit(window);
-            return 0;
+            // Measured again, as src/panel.rs does: what suits the screen it came to.
+            let room = Room::of(window);
+            if with(window, held, |host| {
+                if let Some((room, _)) = room {
+                    host.zoom = room.zoom(host.size);
+                }
+                host.fit(window);
+                host.show(window);
+            }).is_none() {
+                later(true, true, false);
+            }
+            Some(0)
         }
         WM_ENTERSIZEMOVE => {
-            let mut r: RECT = std::mem::zeroed();
-            GetWindowRect(window, &mut r);
-            host.before = (r.right - r.left, r.bottom - r.top);
-            // Windows' own loop runs now: frames by a timer till it ends.
-            host.sizing = true;
-            if host.framing {
-                host.next_frame(window);
-            }
+            with(window, held, |host| {
+                let mut r: RECT = std::mem::zeroed();
+                GetWindowRect(window, &mut r);
+                host.before = (r.right - r.left, r.bottom - r.top);
+                // Windows' own loop runs now: frames by a timer till it ends.
+                host.sizing = true;
+                if host.framing {
+                    host.next_frame(window);
+                }
+            });
+            None
         }
         WM_EXITSIZEMOVE => {
-            host.sizing = false;
-            if host.framing {
-                KillTimer(window, FRAME);
-                host.next_frame(window);
-            }
-            let mut r: RECT = std::mem::zeroed();
-            GetWindowRect(window, &mut r);
-            let now = (r.right - r.left, r.bottom - r.top);
-            // Pushed to the side or the top of the screen, it keeps the size it had for the next time.
-            if now != host.before && IsZoomed(window) == 0 && IsWindowArranged(window) == 0 {
-                let by = host.scale(window) as f64;
-                (host.page.sized)((now.0 as f64 / by).round() as u32, (now.1 as f64 / by).round() as u32);
-            }
+            with(window, held, |host| {
+                host.sizing = false;
+                if host.framing {
+                    KillTimer(window, FRAME);
+                    host.next_frame(window);
+                }
+                let mut r: RECT = std::mem::zeroed();
+                GetWindowRect(window, &mut r);
+                let now = (r.right - r.left, r.bottom - r.top);
+                // Pushed to the side or the top of the screen, it keeps the size it had for the next time.
+                if now != host.before && IsZoomed(window) == 0 && IsWindowArranged(window) == 0 {
+                    let by = host.scale(window) as f64;
+                    (host.page.sized)((now.0 as f64 / by).round() as u32, (now.1 as f64 / by).round() as u32);
+                }
+            });
+            None
         }
-        WM_ERASEBKGND => return 1,
+        WM_ERASEBKGND => Some(1),
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(window, &mut ps);
-            host.draw(window, dc);
+            let done = with(window, held, |host| host.draw(window, dc));
             EndPaint(window, &ps);
+            if done.is_none() {
+                later(true, false, false);
+            }
             SetTimer(window, REST, 3000, None);
             SetTimer(window, PREPARE, 400, None);
-            return 0;
+            Some(0)
         }
         crate::files::FILES => {
-            for what in crate::files::take() {
-                host.page.scene.files(what);
+            let done = with(window, held, |host| {
+                let told = crate::files::take();
+                if told.is_empty() {
+                    return;
+                }
+                for what in told {
+                    host.page.scene.files(what);
+                }
+                host.done(window);
+            });
+            if done.is_none() {
+                later(false, false, true);
             }
-            if host.page.dirty.take() {
-                host.refresh();
-            }
-            host.show(window);
-            host.keep_moving(window);
-            return 0;
+            Some(0)
         }
         WAKE => {
-            host.refresh();
-            host.show(window);
-            host.keep_moving(window);
-            return 0;
+            let done = with(window, held, |host| {
+                host.refresh();
+                host.show(window);
+                host.keep_moving(window);
+                // What it brought may go by itself after a while, as a word at the foot does.
+                host.tick_on(window);
+            });
+            if done.is_none() {
+                later(false, false, true);
+            }
+            Some(0)
         }
         WM_TIMER if w == REST => {
             KillTimer(window, REST);
-            host.page.scene.trim();
-            return 0;
+            with(window, held, |host| host.page.scene.trim());
+            Some(0)
         }
         WM_TIMER if w == FRAME => {
             KillTimer(window, FRAME);
-            host.frame(window);
-            return 0;
+            Host::frame(window, held);
+            Some(0)
         }
         FRAME_NOW => {
-            if host.framing {
-                host.frame(window);
+            if with(window, held, |host| host.framing) == Some(true) {
+                Host::frame(window, held);
             }
-            return 0;
+            Some(0)
         }
         WM_TIMER if w == PREPARE => {
             KillTimer(window, PREPARE);
-            if !host.page.scene.moving() {
-                if let Some(surface) = host.surface.as_mut() {
-                    host.page.scene.prepare_layer(surface.canvas());
+            with(window, held, |host| {
+                if !host.page.scene.moving() {
+                    if let Some(surface) = host.surface.as_mut() {
+                        host.page.scene.prepare_layer(surface.canvas());
+                    }
                 }
-            }
-            return 0;
+            });
+            Some(0)
         }
         WM_TIMER if w == SETTLE => {
             KillTimer(window, SETTLE);
-            if host.page.scene.moving() {
-                SetTimer(window, SETTLE, 250, None);
-            } else if host.page.scene.settle_layer() {
-                host.show(window);
-            }
-            return 0;
+            with(window, held, |host| {
+                if host.page.scene.moving() {
+                    SetTimer(window, SETTLE, 250, None);
+                } else if host.page.scene.settle_layer() {
+                    host.show(window);
+                }
+            });
+            Some(0)
         }
         WM_TIMER if w == BLINK => {
-            if host.page.scene.blink() {
-                host.show(window);
-            }
-            host.caret(window);
-            return 0;
+            with(window, held, |host| {
+                if host.page.scene.blink() {
+                    host.show(window);
+                }
+                host.caret(window);
+            });
+            Some(0)
         }
         WM_TIMER if w == TICK => {
             let front = GetForegroundWindow() == window;
-            let more = (host.page.animate)(host.now(), host.touched, front);
-            if host.page.dirty.take() {
-                host.refresh();
-                { host.show(window); host.keep_moving(window); }
-            }
-            if !more {
-                KillTimer(window, TICK);
-                host.ticking = false;
-            }
-            return 0;
+            with(window, held, |host| {
+                let more = (host.page.animate)(host.now(), host.touched, front);
+                if host.page.dirty.get() {
+                    host.done(window);
+                }
+                if !more {
+                    KillTimer(window, TICK);
+                    host.ticking = false;
+                }
+            });
+            Some(0)
         }
         WM_SETFOCUS => {
-            host.touch(window);
-            (host.page.focused)();
-            if host.page.scene.window_focus(true) {
-                host.show(window);
-                host.caret(window);
-            }
+            with(window, held, |host| {
+                host.touch(window);
+                (host.page.focused)();
+                if host.page.scene.window_focus(true) {
+                    host.show(window);
+                    host.caret(window);
+                }
+            });
+            None
         }
         WM_CHAR => {
             // A letter typed, into the field that has the focus.
-            if host.page.scene.typed(w as u16) {
-                if host.page.dirty.take() {
-                    host.refresh();
+            let typed = with(window, held, |host| {
+                let typed = host.page.scene.typed(w as u16);
+                if typed {
+                    host.done(window);
+                    host.caret(window);
                 }
-                { host.show(window); host.keep_moving(window); }
-                host.caret(window);
-                return 0;
-            }
+                typed
+            });
+            typed.filter(|t| *t).map(|_| 0)
         }
         // While the Start menu is kept open (the program's src/hold.rs).
-        WM_MOUSEACTIVATE if GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0 => return MA_NOACTIVATE as LRESULT,
-        WM_KEYDOWN | WM_SYSKEYDOWN if crate::dropper::key(w as u32) => return 0,
-        WM_KEYDOWN if held(0x11) && !held(0x12) && !held(0x5B) && !held(0x5C) && (host.page.key)(w as u32, true) => {
-            host.touch(window);
-            if host.page.dirty.take() {
-                host.refresh();
-            }
-            { host.show(window); host.keep_moving(window); }
-            return 0;
-        }
+        WM_MOUSEACTIVATE if GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0 => Some(MA_NOACTIVATE as LRESULT),
+        WM_KEYDOWN | WM_SYSKEYDOWN if crate::dropper::key(w as u32) => Some(0),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            host.touch(window);
-            // What has the focus takes the keys: a select's list open, a field, a box that
-            // waits for keys; with Alt too (WM_SYSKEYDOWN), else Windows does what Alt does.
-            if host.page.scene.key(w as u32) {
-                host.took_alt = message == WM_SYSKEYDOWN;
-                if host.page.dirty.take() {
-                    host.refresh();
+            let ctrl = message == WM_KEYDOWN && self::held(0x11) && !self::held(0x12) && !self::held(0x5B) && !self::held(0x5C);
+            let taken = with(window, held, |host| {
+                host.touch(window);
+                if ctrl && (host.page.key)(w as u32, true) {
+                    host.done(window);
+                    return true;
                 }
-                { host.show(window); host.keep_moving(window); }
-                host.caret(window);
-                host.pick_from_screen(window);
-                return 0;
-            }
-            if message == WM_KEYDOWN && !held(0x11) && !held(0x12) && (host.page.key)(w as u32, false) {
-                if host.page.dirty.take() {
-                    host.refresh();
+                // What has the focus takes the keys: a select's list open, a field, a box that
+                // waits for keys; with Alt too (WM_SYSKEYDOWN), else Windows does what Alt does.
+                if host.page.scene.key(w as u32) {
+                    host.took_alt = message == WM_SYSKEYDOWN;
+                    host.done(window);
+                    host.caret(window);
+                    return true;
                 }
-                { host.show(window); host.keep_moving(window); }
-                return 0;
+                if message == WM_KEYDOWN && !self::held(0x11) && !self::held(0x12) && (host.page.key)(w as u32, false) {
+                    host.done(window);
+                    return true;
+                }
+                false
+            });
+            if taken == Some(true) {
+                pick_from_screen(window);
+                return Some(0);
             }
+            None
         }
-        WM_SYSCHAR if host.took_alt => {
-            host.took_alt = false;
-            return 0;
+        WM_KEYUP | WM_SYSKEYUP => {
+            let taken = with(window, held, |host| {
+                let taken = host.page.scene.key_up(w as u32);
+                if taken {
+                    host.done(window);
+                }
+                taken
+            });
+            if taken == Some(true) {
+                pick_from_screen(window);
+                return Some(0);
+            }
+            None
         }
+        WM_SYSCHAR if with(window, held, |host| std::mem::take(&mut host.took_alt)) == Some(true) => Some(0),
         WM_KILLFOCUS => {
+            crate::tip::hide(window, TITLE);
             crate::dropper::cancel();
-            // As the browser's list does, it shuts when the window is left for another; the
-            // field typed in tells its change, and its caret hides.
-            let shut = host.page.scene.close_popup() | host.page.scene.cancel_drag();
-            let left = host.page.scene.window_focus(false);
-            if host.page.dirty.take() {
-                host.refresh();
-            }
-            if shut || left {
-                { host.show(window); host.keep_moving(window); }
-            }
-            host.caret(window);
+            with(window, held, |host| {
+                // As the browser's list does, it shuts when the window is left for another; the
+                // field typed in tells its change, and its caret hides.
+                let shut = host.page.scene.close_popup() | host.page.scene.cancel_drag();
+                let left = host.page.scene.window_focus(false);
+                if host.page.dirty.get() || shut || left {
+                    host.done(window);
+                }
+                host.caret(window);
+            });
+            None
         }
         WM_MOUSEMOVE => {
-            host.touch(window);
-            if !host.tracking {
-                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
-                TrackMouseEvent(&mut t);
-                host.tracking = true;
-            }
-            let (x, y) = xy(l);
-            let changed = host.page.scene.moved(x, y);
-            if host.page.dirty.take() {
-                // Built again at the next frame, as the browser hands on moves once a
-                // frame: as many moves as come till then, one page, one paint.
-                host.owed = true;
-                if !host.framing {
-                    host.framing = true;
-                    host.next_frame(window);
+            let title = with(window, held, |host| {
+                host.touch(window);
+                if !host.tracking {
+                    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+                    TrackMouseEvent(&mut t);
+                    host.tracking = true;
                 }
+                let (x, y) = xy(l);
+                let changed = host.page.scene.moved(x, y);
+                if host.page.dirty.take() {
+                    // Built again at the next frame, as the browser hands on moves once a
+                    // frame: as many moves as come till then, one page, one paint.
+                    host.owed = true;
+                    if !host.framing {
+                        host.framing = true;
+                        host.next_frame(window);
+                    }
+                }
+                if changed {
+                    host.show(window);
+                    host.keep_moving(window);
+                }
+                host.page.scene.title()
+            });
+            if let Some(title) = title {
+                crate::tip::over(window, TITLE, title);
             }
-            if changed {
-                { host.show(window); host.keep_moving(window); }
-            }
-            return 0;
+            Some(0)
+        }
+        WM_TIMER if w == TITLE => {
+            crate::tip::timed(window, TITLE);
+            Some(0)
         }
         WM_MOUSELEAVE => {
-            host.tracking = false;
-            if host.page.scene.left() {
-                { host.show(window); host.keep_moving(window); }
-            }
-            return 0;
+            crate::tip::over(window, TITLE, None);
+            with(window, held, |host| {
+                host.tracking = false;
+                if host.page.scene.left() {
+                    host.show(window);
+                    host.keep_moving(window);
+                }
+            });
+            Some(0)
         }
         WM_LBUTTONDOWN => {
+            crate::tip::hide(window, TITLE);
             SetCapture(window);
             let (x, y) = xy(l);
-            host.page.scene.pressed(x, y);
-            if host.page.dirty.take() {
-                host.refresh();
-            }
-            { host.show(window); host.keep_moving(window); }
-            host.caret(window);
-            return 0;
+            with(window, held, |host| {
+                host.page.scene.pressed(x, y);
+                host.done(window);
+                host.caret(window);
+            });
+            Some(0)
         }
         WM_LBUTTONUP => {
             ReleaseCapture();
             let (x, y) = xy(l);
-            host.page.scene.released(x, y);
-            if host.page.dirty.take() {
-                host.refresh();
-            }
-            if let Some((x, y)) = host.page.scene.pointer {
-                host.page.scene.moved(x, y);
-            }
-            { host.show(window); host.keep_moving(window); }
-            host.pick_from_screen(window);
-            return 0;
+            with(window, held, |host| {
+                host.page.scene.released(x, y);
+                if host.page.dirty.take() {
+                    host.refresh();
+                }
+                if let Some((x, y)) = host.page.scene.pointer {
+                    host.page.scene.moved(x, y);
+                }
+                host.show(window);
+                host.keep_moving(window);
+            });
+            pick_from_screen(window);
+            Some(0)
         }
         WM_MOUSEWHEEL => {
+            crate::tip::hide(window, TITLE);
             let (sx, sy) = xy(l);
             let mut p = POINT { x: sx as i32, y: sy as i32 };
             ScreenToClient(window, &mut p);
             // A wheel's notches glide, as the browser's do; a touchpad's small steps follow the fingers.
             let delta = ((w >> 16) & 0xFFFF) as i16;
-            let by = -(delta as f32 / 120.0) * 100.0 * host.scale(window);
-            let moved = if delta % 120 == 0 { host.page.scene.wheel_notch(p.x as f32, p.y as f32, by) } else { host.page.scene.wheel(p.x as f32, p.y as f32, by) };
-            if moved {
-                host.page.scene.moved(p.x as f32, p.y as f32);
-                { host.show(window); host.keep_moving(window); }
-            }
-            host.settle_later(window);
-            return 0;
+            with(window, held, |host| {
+                let by = -(delta as f32 / 120.0) * 100.0 * host.scale(window);
+                let moved = if delta % 120 == 0 { host.page.scene.wheel_notch(p.x as f32, p.y as f32, by) } else { host.page.scene.wheel(p.x as f32, p.y as f32, by) };
+                if moved {
+                    host.page.scene.moved(p.x as f32, p.y as f32);
+                    host.show(window);
+                    host.keep_moving(window);
+                }
+                host.settle_later(window);
+            });
+            Some(0)
         }
         WM_SETCURSOR if (l & 0xFFFF) as u32 == HTCLIENT => {
             let mut p: POINT = std::mem::zeroed();
             GetCursorPos(&mut p);
             ScreenToClient(window, &mut p);
-            let shape = match host.page.scene.cursor(p.x as f32, p.y as f32) {
+            let shape = match with(window, held, |host| host.page.scene.cursor(p.x as f32, p.y as f32)).unwrap_or_default() {
                 Cursor::Pointer => IDC_HAND,
                 Cursor::Text => IDC_IBEAM,
+                Cursor::Cross => IDC_CROSS,
                 Cursor::Grab | Cursor::Grabbing => IDC_SIZEALL,
                 Cursor::Default => IDC_ARROW,
             };
             SetCursor(LoadCursorW(std::ptr::null_mut(), shape));
-            return 1;
+            Some(1)
         }
-        WM_DESTROY => {
-            crate::files::revoke(window);
-            OPEN.set(std::ptr::null_mut());
-            WINDOW.store(0, std::sync::atomic::Ordering::Relaxed);
-            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-            drop(Box::from_raw(host as *mut Host));
-            PostQuitMessage(0);
-            return 0;
-        }
-        _ => {}
+        _ => None,
     }
-    DefWindowProcW(window, message, w, l)
 }
 
 thread_local! {
@@ -891,7 +1135,7 @@ pub fn hold_keys(keys: &[u16]) {
 /// The words on the clipboard, if it holds words.
 pub fn clipboard() -> Option<String> {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
@@ -902,8 +1146,9 @@ pub fn clipboard() -> Option<String> {
         if !data.is_null() {
             let at = GlobalLock(data) as *const u16;
             if !at.is_null() {
-                let mut n = 0;
-                while *at.add(n) != 0 {
+                // Another program put it there: its end may be missing.
+                let (most, mut n) = (GlobalSize(data) / 2, 0);
+                while n < most && *at.add(n) != 0 {
                     n += 1;
                 }
                 out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(at, n)));
@@ -919,6 +1164,7 @@ pub fn clipboard() -> Option<String> {
 pub fn set_clipboard(text: &str) {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::Foundation::GlobalFree;
     const CF_UNICODETEXT: u32 = 13;
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     unsafe {
@@ -929,10 +1175,15 @@ pub fn set_clipboard(text: &str) {
         let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
         if !memory.is_null() {
             let at = GlobalLock(memory) as *mut u16;
+            let mut given = false;
             if !at.is_null() {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
                 GlobalUnlock(memory);
-                SetClipboardData(CF_UNICODETEXT, memory);
+                given = !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+            }
+            // Ours still, unless the clipboard took it.
+            if !given {
+                GlobalFree(memory);
             }
         }
         CloseClipboard();

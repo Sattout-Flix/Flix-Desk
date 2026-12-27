@@ -26,8 +26,11 @@ pub(super) struct Layer {
     pub at: (i32, i32, i32, i32),
     /// How far it was scrolled when `content` was last brought up to date.
     scrolled: f32,
-    /// What it holds, and what is under it, as the screen takes them.
+    /// What it holds, how much of what is under it shows through that, and what is under
+    /// it, as the screen takes them. Each color shows through on its own: the edges of
+    /// letters differ in them (ClearType).
     content: Vec<u8>,
+    through: Vec<u8>,
     under: Vec<u8>,
     /// What it holds that looks different, to paint again: where it is on the
     /// window less how far it is scrolled.
@@ -191,7 +194,7 @@ impl Scene {
         self.drop_layer();
         let scrolled = self.scrolled.get(&key).copied().unwrap_or(0.0);
         let bytes = (at.2 * at.3 * 4) as usize;
-        let mut l = Layer { key, node: self.boxes.items[i].node, at, scrolled, content: vec![0; bytes], under: vec![0; bytes], dirty: Vec::new(), settle: false };
+        let mut l = Layer { key, node: self.boxes.items[i].node, at, scrolled, content: vec![0; bytes], through: vec![0; bytes], under: vec![0; bytes], dirty: Vec::new(), settle: false };
         let area = l.area();
         let exact = self.exact_in(&l, &[area]);
         self.paint_content_in(canvas, &mut l, i, &[area], true);
@@ -235,6 +238,9 @@ impl Scene {
         let ground = self.ground.get();
         for (read, cover) in exact {
             paint_bytes(canvas, read, *cover, &mut l.content, l.at, ground, |c| painter.paint(c));
+            for row in rows(l.at, read) {
+                l.through[row].fill(0);
+            }
         }
     }
 
@@ -275,7 +281,12 @@ impl Scene {
         let open = |r: &Rect| if cut { 0.0 } else { let c = r.with_outset((6.0, 6.0)); OPEN.max(area.top - c.top).max(c.bottom - area.bottom) };
         crate::paint::NO_GLASS.set(true);
         for r in parts {
-            paint_bytes(canvas, r, r.with_outset((6.0, 6.0)), &mut l.content, l.at, skia_safe::Color::TRANSPARENT, |c| painter.paint_content(c, i, open(r)));
+            // On black it is itself; how much lighter it is on white shows through it.
+            paint_bytes(canvas, r, r.with_outset((6.0, 6.0)), &mut l.content, l.at, skia_safe::Color::BLACK, |c| painter.paint_content(c, i, open(r)));
+            paint_bytes(canvas, r, r.with_outset((6.0, 6.0)), &mut l.through, l.at, skia_safe::Color::WHITE, |c| painter.paint_content(c, i, open(r)));
+            for row in rows(l.at, r) {
+                l.through[row.clone()].iter_mut().zip(&l.content[row]).for_each(|(t, c)| *t = t.saturating_sub(*c));
+            }
         }
         crate::paint::NO_GLASS.set(false);
     }
@@ -309,9 +320,11 @@ impl Scene {
                 let (moved, by) = (((ah - rows) as usize) * row, rows as usize * row);
                 if d > 0.0 {
                     l.content.copy_within(by..by + moved, 0);
+                    l.through.copy_within(by..by + moved, 0);
                     parts.push(Rect::from_xywh(area.left, area.bottom - rows as f32, area.width(), rows as f32));
                 } else {
                     l.content.copy_within(0..moved, by);
+                    l.through.copy_within(0..moved, by);
                     parts.push(Rect::from_xywh(area.left, area.top, area.width(), rows as f32));
                 }
             }
@@ -373,26 +386,25 @@ fn paint_bytes(canvas: &Canvas, r: &Rect, cover: Rect, out: &mut [u8], at: (i32,
     let _ = canvas.read_pixels(&info, &mut out[from..], (at.2 * 4) as usize, (left, top));
 }
 
+/// Where the rows of `r`, a part of the window, are in the bytes of a picture of the place `at`.
+fn rows(at: (i32, i32, i32, i32), r: &Rect) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let (left, right) = ((r.left as i32 - at.0).clamp(0, at.2), (r.right as i32 - at.0).clamp(0, at.2));
+    let (top, bottom) = ((r.top as i32 - at.1).clamp(0, at.3), (r.bottom as i32 - at.1).clamp(0, at.3));
+    (top..bottom).map(move |y| ((y * at.2 + left) * 4) as usize..((y * at.2 + right) * 4) as usize)
+}
+
 /// The screen within `r`: what the box holds laid over what is under it.
 fn compose(l: &Layer, screen: &mut [u8], w: i32, h: i32, r: &Rect) {
-    use skia_safe::{images, AlphaType, BlendMode, Canvas, ColorType, Data, ImageInfo, Paint};
+    let Some(r) = within(*r, l.area()).and_then(|r| within(r, Rect::from_wh(w as f32, h as f32))) else { return };
     if screen.len() < (w * h * 4) as usize {
         return;
     }
-    let info = ImageInfo::new((l.at.2, l.at.3), ColorType::BGRA8888, AlphaType::Premul, None);
-    // Both only read while they are laid, here.
-    let (Some(under), Some(content)) = (
-        images::raster_from_data(&info, unsafe { Data::new_bytes(&l.under) }, (l.at.2 * 4) as usize),
-        images::raster_from_data(&info, unsafe { Data::new_bytes(&l.content) }, (l.at.2 * 4) as usize),
-    ) else {
-        return;
-    };
-    let whole = ImageInfo::new((w, h), ColorType::BGRA8888, AlphaType::Premul, None);
-    let Some(canvas) = Canvas::from_raster_direct(&whole, screen, Some((w * 4) as usize), None) else { return };
-    canvas.clip_rect(*r, None, false);
-    let mut src = Paint::default();
-    src.set_blend_mode(BlendMode::Src);
-    let at = (l.at.0 as f32, l.at.1 as f32);
-    canvas.draw_image(&under, at, Some(&src));
-    canvas.draw_image(&content, at, None);
+    for (to, from) in rows((0, 0, w, h), &r).zip(rows(l.at, &r)) {
+        let (content, through, under) = (&l.content[from.clone()], &l.through[from.clone()], &l.under[from]);
+        for (((s, c), t), u) in screen[to].iter_mut().zip(content).zip(through).zip(under) {
+            // Divided by 255, rounded, without a division.
+            let x = *t as u32 * *u as u32 + 128;
+            *s = (*c as u32 + ((x + (x >> 8)) >> 8)).min(255) as u8;
+        }
+    }
 }

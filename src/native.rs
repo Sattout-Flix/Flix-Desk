@@ -4,16 +4,29 @@
 use crate::App;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Listener, Manager};
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE};
 
 /// What the program tells the page, by name, as app.js and panel-update.js listen for it.
-const EVENTS: [&str; 10] = ["window-size", "desk", "held", "control", "notch-set", "edited", "dock", "page", "update", "update-progress"];
+/// "page" and "held" are not here: they are of one window, and told to it alone.
+const EVENTS: [&str; 8] = ["window-size", "desk", "control", "notch-set", "edited", "dock", "update", "update-progress"];
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// The sound that is tried now.
+static HEARD: Mutex<Option<crate::voice::Playing>> = Mutex::new(None);
 static TELL: Mutex<Option<flixui::app::Tell>> = Mutex::new(None);
+/// Asked for while the last one was going (it saves what was changed): opened again after, on this page.
+static AGAIN: Mutex<Option<String>> = Mutex::new(None);
+
+/// Closes the window, if it is open: the program ends, or gives Windows its look back.
+pub fn close() {
+    let window = flixui::host::window();
+    if !window.is_null() {
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+    }
+}
 
 /// Opens the window on a page ("" for the first), or brings it back if it is open.
 pub fn show(app: &AppHandle, page: &str) {
@@ -26,6 +39,14 @@ pub fn show(app: &AppHandle, page: &str) {
                 }
                 SetForegroundWindow(window);
             }
+        }
+        if window.is_null() && flixui::host::gone() {
+            *AGAIN.lock().unwrap() = Some(page.to_owned());
+            // It may have ended just now, and not seen this: then it is opened here.
+            if OPEN.load(Ordering::SeqCst) {
+                return;
+            }
+            return again(app);
         }
         if let (false, Some(tell)) = (page.is_empty(), TELL.lock().unwrap().as_ref()) {
             tell.event("page", json!(page));
@@ -58,15 +79,31 @@ pub fn show(app: &AppHandle, page: &str) {
             let draw = if falling { mishmish::portraits_falling } else { mishmish::portraits };
             draw(&looks, w, h).unwrap_or_default().iter().map(|p| p.png().unwrap_or_default()).collect()
         });
-        flixui::app::open(flixui::app::Program { read, scripts, ask, friend, pictures, page }, tell);
+        let dock: Arc<dyn Fn(&Value) -> Option<Vec<u8>> + Send + Sync> = Arc::new(|item: &Value| crate::dock::picture(&serde_json::from_value(item.clone()).ok()?, 64));
+        let opened = flixui::app::open(flixui::app::Program { read, scripts, ask, friend, dock, pictures, page: page.clone() }, tell);
         for id in heard {
             app.unlisten(id);
         }
         *TELL.lock().unwrap() = None;
+        *HEARD.lock().unwrap() = None;
         // The Start menu kept open is let go with the window.
         crate::hold::stop();
         OPEN.store(false, Ordering::SeqCst);
+        // It got no settings to show: the page in the browser says what it can.
+        if !opened {
+            AGAIN.lock().unwrap().take();
+            return crate::show(&app, &page);
+        }
+        again(&app);
     });
+}
+
+/// Opens the window that was asked for while the last one was going.
+fn again(app: &AppHandle) {
+    let page = AGAIN.lock().unwrap().take();
+    if let Some(page) = page {
+        show(app, &page);
+    }
 }
 
 /// What the page asks, done as the command of the same name does.
@@ -90,8 +127,13 @@ fn answer(app: &AppHandle, name: &str, a: Value, pictures: &Mutex<HashMap<String
         "hold_start" => {
             let window = flixui::host::window() as usize;
             if on("on") && window != 0 {
-                let app = app.clone();
-                crate::hold::start_on(window, move |what| drop(tauri::Emitter::emit_to(&app, "main", "held", what)));
+                // This window alone: the page in the browser holds its own.
+                let tell = TELL.lock().unwrap().clone();
+                crate::hold::start_on(window, move |what| {
+                    if let Some(tell) = &tell {
+                        tell.event("held", json!(what));
+                    }
+                });
             } else {
                 crate::hold::stop();
             }
@@ -107,6 +149,16 @@ fn answer(app: &AppHandle, name: &str, a: Value, pictures: &Mutex<HashMap<String
         "control_open" => Ok(null(crate::control_open())),
         "notch_open" => Ok(null(crate::notch_open(state(), text("page")))),
         "prayer_try" => Ok(null(crate::prayer_try(state()))),
+        // A melody is a moment; a recording is answered when it is over: true if by itself.
+        "sound_try" => {
+            let (kind, loud) = (text("kind"), Arc::new(AtomicU32::new(a["volume"].as_u64().unwrap_or(0).min(100) as u32)));
+            let file = state().settings().notch.word("prayer", "file").to_owned();
+            let Some((what, long)) = crate::notch::sound(&kind, &file) else { return Ok(Value::Bool(true)) };
+            let (over, wait) = std::sync::mpsc::channel();
+            *HEARD.lock().unwrap() = Some(crate::voice::play(what, loud, move |heard| if !matches!(heard, crate::voice::Heard::Began(_)) { drop(over.send(())) }));
+            Ok(Value::Bool(!long || wait.recv().is_ok()))
+        }
+        "sound_stop" => Ok(null(drop(HEARD.lock().unwrap().take()))),
         "choose_sound" => Ok(json!(block_on(crate::choose_sound(app.clone())))),
         "notes_list" => Ok(block_on(crate::notes_list(on("ask")))),
         "dock_choose" => value(serde_json::to_value(block_on(crate::dock_choose(app.clone(), on("folder"))))),

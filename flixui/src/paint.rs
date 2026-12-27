@@ -285,6 +285,9 @@ impl Painter<'_> {
         if clip {
             canvas.restore();
         }
+        if let Some(color) = s.bar.filter(|_| !item.anonymous) {
+            self.bar(canvas, item, s, color, scroll);
+        }
         // The mask cuts the whole layer.
         if stacking && !s.mask.is_empty() {
             self.mask(canvas, item, s);
@@ -355,6 +358,20 @@ impl Painter<'_> {
     }
 
     /// The box within which a box that scrolls shows what it holds.
+    /// The thin bar of a box that scrolls: an arrow at each end, and between them where it is.
+    fn bar(&self, canvas: &Canvas, item: &Item, s: &Style, color: Color, scroll: f32) {
+        let Some((r, thumb)) = crate::scene::bar_of(item, s, self.scale, scroll) else { return };
+        let k = self.scale;
+        let mut p = Paint::default();
+        p.set_anti_alias(true);
+        p.set_color4f(c4(color), None);
+        canvas.draw_rrect(RRect::new_rect_xy(thumb, thumb.width() / 2.0, thumb.width() / 2.0), &p);
+        let x = r.center_x();
+        for (tip, base) in [(r.top + 3.7 * k, r.top + 8.6 * k), (r.bottom - 3.7 * k, r.bottom - 8.6 * k)] {
+            canvas.draw_path(&Path::polygon(&[Point::new(x, tip), Point::new(x + 2.9 * k, base), Point::new(x - 2.9 * k, base)], true, None, None), &p);
+        }
+    }
+
     pub(crate) fn content_clip(&self, i: usize) -> RRect {
         let item = &self.boxes.items[i];
         let s = self.style(item);
@@ -425,16 +442,18 @@ impl Painter<'_> {
     /// a right angle 9.1 px across, its corner 10.1 px in from the outer edge, its lines 2.3 px.
     fn decorate_select(&self, canvas: &Canvas, item: &Item, s: &Style) {
         self.decorate(canvas, item, s);
-        let (e, k) = (item.exact, self.scale);
-        let x = if s.rtl { e.left + 10.13 * k } else { e.right - 10.13 * k };
-        let middle = e.top + e.height() / 2.0;
-        let (half, top, bottom) = (4.56 * k, middle - 2.41 * k, middle + 2.14 * k);
-        let path = Path::polygon(&[Point::new(x - half, top), Point::new(x, bottom), Point::new(x + half, top)], false, None, None);
+        // As Chromium places it: in whole pixels, in the middle of 15 px within the border; its
+        // line is as thin at every scale.
+        let (r, k) = (item.rect, self.scale);
+        let (size, room) = (8.0 * k, 15.0 * k);
+        let left = if s.rtl { r.left + item.border[3].floor() + (room - size) / 2.0 } else { r.right - item.border[1].floor() - (room + size) / 2.0 }.floor();
+        let top = r.top + (r.height() / 2.0).floor() - (size / 4.0).floor();
+        let path = Path::polygon(&[Point::new(left, top), Point::new(left + size / 2.0, top + size / 2.0), Point::new(left + size, top)], false, None, None);
         let mut p = Paint::default();
         p.set_anti_alias(true);
         p.set_style(PaintStyle::Stroke);
-        p.set_stroke_width(2.27 * k);
-        p.set_stroke_join(skia_safe::PaintJoin::Round);
+        p.set_stroke_width(1.75);
+        p.set_stroke_join(skia_safe::PaintJoin::Bevel);
         p.set_color4f(c4(s.color), None);
         canvas.draw_path(&path, &p);
     }
@@ -548,10 +567,27 @@ impl Painter<'_> {
                 let part = from.unwrap_or_else(|| Rect::from_wh(image.width() as f32, image.height() as f32));
                 let smaller = (dest.width() / part.width().max(1.0)).min(dest.height() / part.height().max(1.0));
                 let mipmaps = if self.tree.nodes[item.node].el.tag == "canvas" || smaller >= 0.5 { skia_safe::MipmapMode::None } else { skia_safe::MipmapMode::Nearest };
+                // A canvas as the browser places it: all of it, over its box, its edges on whole pixels.
+                let (from, dest) = if from.is_some() && self.tree.nodes[item.node].el.tag == "canvas" {
+                    let (e, iw, ih) = (item.exact, image.width() as f32, image.height() as f32);
+                    let k = (e.width() / iw).max(e.height() / ih);
+                    let (x, y) = (e.left + (e.width() - iw * k) / 2.0, e.top + (e.height() - ih * k) / 2.0);
+                    (None, Rect::from_ltrb(x.round(), y.round(), (x + iw * k).round(), (y + ih * k).round()))
+                } else {
+                    (from, dest)
+                };
                 canvas.draw_image_rect_with_sampling_options(&image, from.as_ref().map(|r| (r, skia_safe::canvas::SrcRectConstraint::Fast)), dest, skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, mipmaps), &p);
                 canvas.restore();
             }
         }
+    }
+
+    /// The top of a box of words, to paint them from. Those in a number field are put from where its
+    /// box is painted, on a whole pixel, as what scrolls in the browser.
+    fn words_top(&self, item: &Item) -> f32 {
+        let node = &self.tree.nodes[item.node];
+        let field = node.parent.filter(|_| node.el.get("pseudo") == Some("-internal-inner-editor")).filter(|&p| self.tree.nodes[p].el.get("type") == Some("number")).and_then(|p| self.boxes.of.get(&p));
+        field.map_or(item.exact.top, |&f| item.exact.top - self.boxes.items[f].exact.top + self.boxes.items[f].rect.top)
     }
 
     fn outer_shadow(&self, canvas: &Canvas, outer: &RRect, sh: &Shadow) {
@@ -666,7 +702,10 @@ impl Painter<'_> {
                 // CSS starts at the top and goes clockwise; Skia starts on the right.
                 let m = Matrix::rotate_deg_pivot(from - 90.0, (cx, cy));
                 let tile = if *repeating { TileMode::Repeat } else { TileMode::Clamp };
-                shaders::sweep_gradient((cx, cy), (0.0, 360.0), &Gradient::new(Colors::new(&colors, Some(&places), tile, None), premul()), Some(&m))
+                // One that repeats: its stops fill 0 to 1, which is only from the first to the last.
+                let turn = |s: &Stop| s.at.map(|l| if let Length::Percent(p) = l { p * 3.6 } else { self.len(l, 360.0, em) });
+                let ends = if *repeating { (turn(&stops[0]).unwrap_or(0.0), stops.last().and_then(turn).unwrap_or(360.0)) } else { (0.0, 360.0) };
+                shaders::sweep_gradient((cx, cy), ends, &Gradient::new(Colors::new(&colors, Some(&places), tile, None), premul()), Some(&m))
             }
             Image::Url(src) => {
                 let image = (self.images)(src)?;
@@ -1305,7 +1344,7 @@ impl<'a> Painter<'a> {
             if let Some(fill) = color(&shape.fill, s.fill) {
                 let mut p = Paint::default();
                 p.set_anti_alias(true);
-                p.set_color4f(c4(fill.with_alpha(alpha)), None);
+                p.set_color4f(c4(fill.with_alpha(alpha * shape.fill_opacity.unwrap_or(1.0))), None);
                 canvas.draw_path(&shape.path, &p);
             }
             if let Some(stroke) = color(&shape.stroke, s.stroke) {
@@ -1370,7 +1409,37 @@ impl<'a> Painter<'a> {
         // Where the layout put the box, not where its edges are snapped; the baseline where the browser sets it.
         let drop = self.fonts.drop(key);
         let shift = self.fonts.shift(key, text.width);
-        self.fonts.with(key, text.width, |p| p.paint(canvas, (item.exact.left + shift, item.exact.top + drop)));
+        // As wide as the browser has the line, which is up to the next 64th: words that end at the
+        // right begin that much further left, as do those in the middle by half of it; and where they
+        // begin is cut down to a 64th, half of one on the whole.
+        let up = self.fonts.with(key, text.width, |p| {
+            let (left, wide) = p.get_line_metrics().first().map_or((0.0, 0.0), |m| (m.left as f32, m.width as f32));
+            let up = (wide * 64.0 - 1e-3).ceil() / 64.0 - wide;
+            let after = p.max_width() - left - wide;
+            if left <= 0.02 { 0.0 } else if after <= 0.02 { up } else { up / 2.0 }
+        }).unwrap_or(0.0);
+        let (left, top) = (item.exact.left + shift - up - 1.0 / 128.0, self.words_top(item) + drop);
+        // Each line on the whole pixel the browser rounds it to: Skia rounds how far each is from
+        // the first, so with lines of 20.25 a later one can be a pixel off, and is painted alone.
+        let own = self.fonts.lines(key);
+        self.fonts.with(key, text.width, |p| {
+            let all = p.get_line_metrics();
+            let off: Vec<f32> = all.iter().enumerate().map(|(i, m)| (self.words_top(item) + own.raise + own.baseline + i as f32 * own.height).round() - (top + (m.baseline as f32).round()).round()).collect();
+            if own.raise > 0.0 || own.sink > 0.0 || off.iter().skip(1).all(|o| *o == off[0]) {
+                p.paint(canvas, (left, top));
+                return;
+            }
+            let mut y = top;
+            for (i, m) in all.iter().enumerate() {
+                let end = y + m.height as f32;
+                let by = off[i] - off[0];
+                canvas.save();
+                canvas.clip_rect(Rect::from_ltrb(-1e6, if i == 0 { -1e6 } else { y.round() + by }, 1e6, if i + 1 == all.len() { 1e6 } else { end.round() + off[i + 1] - off[0] }), None, false);
+                p.paint(canvas, (left, top + by));
+                canvas.restore();
+                y = end;
+            }
+        });
         self.stroked(canvas, item, text);
     }
 

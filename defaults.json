@@ -4,6 +4,7 @@
   "theme": "dark",
   "updates": true,
   "seen": "",
+  "visited": [],
   "windowSize": 100,
   "windowWide": 1220,
   "windowTall": 840,

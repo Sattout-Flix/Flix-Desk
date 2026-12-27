@@ -3,6 +3,7 @@
 use skia_safe::Contains;
 mod edges;
 mod edit;
+mod focus;
 mod glide;
 mod layer;
 mod popup;
@@ -39,7 +40,7 @@ input[type=number], input:not([type]), input[type=text] { display: inline-flex; 
 [pseudo=-internal-inner-editor] { flex: 1; min-width: 0; white-space: pre; overflow: hidden; }
 textarea { padding: 2px; border: 1px solid; white-space: pre-wrap; overflow-wrap: break-word; }
 textarea > [pseudo=-internal-inner-editor] { display: block; white-space: pre-wrap; overflow: visible; }
-[pseudo=-webkit-input-placeholder] { color: darkgray; white-space: pre; overflow: hidden; pointer-events: none; }
+[pseudo=-webkit-input-placeholder] { color: #757575; white-space: pre; overflow: hidden; pointer-events: none; }
 select { display: inline-flex; align-items: center; overflow: hidden; border: 1px solid; }
 [pseudo=-internal-menulist-text] { flex: 1; min-width: 0; white-space: pre; overflow: hidden; }
 svg { overflow: hidden; }
@@ -88,6 +89,14 @@ pub struct Scene {
     edit: Option<edit::Editing>,
     /// What else has the focus: an element that takes keys, pressed.
     focused: Option<u64>,
+    /// Where Tab goes on from: what had the focus or was pressed last.
+    start: Option<u64>,
+    /// The box whose bar is dragged, and how far below the top of what is dragged it was taken.
+    bar: Option<(u64, f32)>,
+    /// The screen is so fine (150% or more) that letters need no colored edges.
+    pub fine: std::cell::Cell<bool>,
+    /// What Space holds down.
+    space: Option<u64>,
     /// The fields that took the focus as they came (autofocus), not to take it again.
     autofocused: std::collections::HashSet<u64>,
     /// The element last scrolled into view (data-into-view).
@@ -136,6 +145,10 @@ impl Scene {
             holding: None,
             edit: None,
             focused: None,
+            start: None,
+            space: None,
+            fine: Default::default(),
+            bar: None,
             autofocused: Default::default(),
             viewed: None,
             layer: None,
@@ -184,6 +197,9 @@ impl Scene {
         self.follow_edges();
         self.autofocus();
         self.into_view();
+        if let Some(n) = crate::dom::show_asked().and_then(|id| self.tree.nodes.iter().position(|n| n.el.id.as_deref() == Some(id.as_str()))) {
+            self.bring(n, true);
+        }
     }
 
     /// When the page is built alike but for the style="", classes, attributes
@@ -792,6 +808,20 @@ impl Scene {
         r
     }
 
+    /// Whether words have the colored edges of ClearType, as far as Windows is set so. Chromium
+    /// gives them gray ones all over the page where something with glass behind it is a layer of
+    /// its own, as it is on the page of what moves in a layer (`will-change`): the first page,
+    /// with the light that runs around its picture. And on a screen at 150% or more all are gray.
+    pub fn colored(&self) -> bool {
+        let shown = |test: &dyn Fn(&crate::style::Style) -> bool| self.tree.nodes.iter().enumerate().any(|(k, n)| test(&n.style) && self.boxes.of.contains_key(&k));
+        !self.fine.get() && !(shown(&|s| s.moves) && shown(&|s| !s.backdrop.is_empty()))
+    }
+
+    /// A canvas `w` × `h` for this page.
+    pub fn canvas(&self, w: i32, h: i32) -> Option<skia_safe::Surface> {
+        if self.colored() { crate::host::canvas_for(w, h) } else { crate::host::canvas_over(w, h) }
+    }
+
     pub fn paint(&self, canvas: &Canvas) {
         let images = |src: &str| self.image(src);
         let painter = Painter { tree: &self.tree, boxes: &self.boxes, fonts: &self.fonts, scale: self.scale, scrolled: &self.scrolled, images: &images, used: Default::default(), covers: Default::default(), keep: self.kept(false), edit: self.edit_mark(), skip: None };
@@ -853,6 +883,15 @@ impl Scene {
         }
     }
 
+    /// The words that explain what the pointer is on (`title`), and which element's they are.
+    pub fn title(&self) -> Option<(u64, String)> {
+        let (x, y) = self.pointer.filter(|_| self.popup.is_none() && self.holding.is_none())?;
+        self.hit(x, y).into_iter().find_map(|n| {
+            let node = &self.tree.nodes[n];
+            node.el.get("title").map(|t| (node.key, t.to_string()))
+        }).filter(|t| !t.1.is_empty())
+    }
+
     /// The elements under a point, the deepest first.
     pub fn hit(&self, x: f32, y: f32) -> Vec<usize> {
         let mut out = Vec::new();
@@ -904,6 +943,9 @@ impl Scene {
     /// The pointer moved: true when something looks different now.
     pub fn moved(&mut self, x: f32, y: f32) -> bool {
         self.pointer = Some((x, y));
+        if self.bar.is_some() {
+            return self.drag_bar(y);
+        }
         if let Some(key) = self.dragging {
             if let Some(n) = self.tree.nodes.iter().position(|node| node.key == key) {
                 self.slide(n, x);
@@ -961,6 +1003,9 @@ impl Scene {
             self.close_popup();
             chain = self.hit(x, y);
         }
+        if self.press_bar(&chain, x, y) {
+            return true;
+        }
         // What listens for presses away from it hears of this one; what is dragged on takes it.
         self.tell_outside(&chain, x, y);
         let chain = self.hit(x, y);
@@ -973,9 +1018,13 @@ impl Scene {
             None if keep => {}
             None => {
                 self.blur();
-                let takes = chain.iter().copied().find(|&n| self.tree.nodes[n].el.on_key.is_some());
+                let takes = chain.iter().copied().find(|&n| self.tree.nodes[n].el.on_key.is_some() || self.takes_focus(n));
                 self.focus_thing(takes);
+                self.ring(false);
             }
+        }
+        if !keep {
+            self.start = chain.first().map(|&n| self.tree.nodes[n].key);
         }
         let chain = self.hit(x, y);
         if let Some(&n) = chain.iter().find(|&&n| self.tree.nodes[n].el.on_drag.is_some()) {
@@ -1001,6 +1050,41 @@ impl Scene {
             }
         }
         true
+    }
+
+    /// A press on the bar of a box that scrolls: what is dragged there is taken, an arrow or
+    /// the room beside it scrolls. True when it was on one.
+    fn press_bar(&mut self, chain: &[usize], x: f32, y: f32) -> bool {
+        for &n in chain {
+            let Some(&i) = self.boxes.of.get(&n) else { continue };
+            let (key, k) = (self.tree.nodes[n].key, self.scale);
+            let at = self.scrolled.get(&key).copied().unwrap_or(0.0);
+            let Some((bar, thumb)) = bar_of(&self.boxes.items[i], &self.tree.nodes[n].style, k, at) else { continue };
+            if !bar.contains(skia_safe::Point::new(x, y)) {
+                continue;
+            }
+            let end = 12.0 * k;
+            let page = bar.height() * 0.875;
+            match y {
+                y if y >= thumb.top && y < thumb.bottom => self.bar = Some((key, y - thumb.top)),
+                y if y < bar.top + end => drop(self.scroll_these(&[n], -40.0 * k, true)),
+                y if y >= bar.bottom - end => drop(self.scroll_these(&[n], 40.0 * k, true)),
+                y => drop(self.scroll_these(&[n], if y < thumb.top { -page } else { page }, true)),
+            }
+            return true;
+        }
+        false
+    }
+
+    fn drag_bar(&mut self, y: f32) -> bool {
+        let Some((key, held)) = self.bar else { return false };
+        let Some((n, i)) = self.tree.nodes.iter().position(|n| n.key == key && !n.is_text()).and_then(|n| Some((n, *self.boxes.of.get(&n)?))) else { return false };
+        let at = self.scrolled.get(&key).copied().unwrap_or(0.0);
+        let Some((bar, thumb)) = bar_of(&self.boxes.items[i], &self.tree.nodes[n].style, self.scale, at) else { return false };
+        let room = bar.height() - 24.0 * self.scale - thumb.height();
+        let most = most_scroll(&self.boxes.items[i]);
+        let to = ((y - held - bar.top - 12.0 * self.scale) / room.max(1.0) * most).clamp(0.0, most).round();
+        self.scroll_these(&[n], to - at, false)
     }
 
     /// Those that listen for it (on_outside) and are not among these elements are told of
@@ -1065,6 +1149,9 @@ impl Scene {
 
     /// The button came up: a click on what is under it, as the browser clicks.
     pub fn released(&mut self, x: f32, y: f32) {
+        if self.bar.take().is_some() {
+            return;
+        }
         self.end_drag(true);
         self.release_field();
         let was: std::collections::HashSet<u64> = std::mem::take(&mut self.states.active);
@@ -1079,6 +1166,8 @@ impl Scene {
         let chain = self.hit(x, y);
         // Over the list: a row chosen, or nothing.
         if self.popup.is_some() && self.popup_released(&chain) {
+            // The list shut: the elements have other places now.
+            flipped = self.nodes_of(&was);
             if !self.restyle_flipped(flipped) {
                 self.rebuild();
             }
@@ -1091,8 +1180,13 @@ impl Scene {
             }
             return;
         }
+        self.click(&chain, flipped);
+    }
+
+    /// These elements are clicked, the deepest first; `flipped` look otherwise since.
+    fn click(&mut self, chain: &[usize], mut flipped: Vec<usize>) {
         let mut handlers = Vec::new();
-        for &n in &chain {
+        for &n in chain {
             let node = &self.tree.nodes[n];
             if let Some(f) = &node.el.on_click {
                 handlers.push((f.clone(), Event::Click, n));
@@ -1252,7 +1346,12 @@ impl Scene {
     }
 
     fn scroll_at(&mut self, x: f32, y: f32, by: f32, glides: bool) -> bool {
-        for n in self.hit(x, y) {
+        self.scroll_these(&self.hit(x, y), by, glides)
+    }
+
+    /// The first of these that scrolls, scrolled that far.
+    fn scroll_these(&mut self, chain: &[usize], by: f32, glides: bool) -> bool {
+        for &n in chain {
             let node = &self.tree.nodes[n];
             if node.style.overflow.1.scrolls() {
                 if let Some(&i) = self.boxes.of.get(&n) {
@@ -1482,6 +1581,24 @@ fn merge(mut rects: Vec<skia_safe::Rect>) -> Vec<skia_safe::Rect> {
 }
 /// How far a box scrolls at most: as Chromium has it, from the bottom of what it holds and
 /// its own bottom, each on whole pixels, so a page ends where it does there.
+/// Where the bar of a box that scrolls is, and in it what is dragged: as long as the part of it
+/// that is seen, where that part is.
+pub(crate) fn bar_of(item: &crate::layout::Item, s: &Style, scale: f32, scroll: f32) -> Option<(skia_safe::Rect, skia_safe::Rect)> {
+    let most = most_scroll(item);
+    if s.bar.is_none() || !s.overflow.1.scrolls() || most <= 0.0 {
+        return None;
+    }
+    let (r, wide) = (item.rect, (crate::layout::BAR * scale).round());
+    let left = if s.rtl { r.left + item.border[3] } else { r.right - item.border[1] - wide };
+    let bar = skia_safe::Rect::from_ltrb(left, r.top + item.border[0], left + wide, r.bottom - item.border[2]);
+    let end = 12.0 * scale;
+    let room = (bar.height() - 2.0 * end).max(1.0);
+    let long = (room * bar.height() / (bar.height() + most)).max(17.0 * scale).min(room).round();
+    let top = (bar.top + end + (room - long) * scroll / most).round();
+    let in_ = (2.0 * scale).round();
+    Some((bar, skia_safe::Rect::from_ltrb(bar.left + in_, top, bar.right - in_, top + long)))
+}
+
 fn most_scroll(item: &crate::layout::Item) -> f32 {
     ((item.exact.top + item.content.1).round() - item.exact.bottom.round()).max(0.0)
 }

@@ -216,7 +216,7 @@ impl Keep {
         if w <= 0 || h <= 0 || w.saturating_mul(h) > MOST {
             return false;
         }
-        let Some(mut surface) = crate::host::canvas_for(w, h) else {
+        let Some(mut surface) = crate::host::canvas_over(w, h) else {
             return false;
         };
         self.made.set(true);

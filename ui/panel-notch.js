@@ -289,7 +289,7 @@ function notchBody() {
   } });
   box.replaceChildren(h('div', { className: 'tab-head' }, h('h3', { textContent: ot(notchTab) }), page ? h('button', { className: 'ghost', textContent: ot('show'), 'data-rows': 'notch', onclick: () => invoke('notch_open', { page: notchTab }) }) : null, back),
     ...notchTabs[notchTab]().filter(Boolean));
-  notchSmall(); live();
+  notchSmall(); live(); dots();
 }
 /// Beside a combination of keys that another program has.
 function notchTaken() { document.querySelectorAll('[data-taken]').forEach(el => el.hidden = !(S.notch.keys[el.dataset.taken] && states.notchKeys?.includes(el.dataset.taken))); }

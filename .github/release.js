@@ -22,7 +22,8 @@ if (what === 'version') {
   const wrong = places.map(([file, where]) => [file, read(file).match(where)?.[1]]).filter(([, found]) => found !== version);
   if (wrong.length) stop(`not ${version}:\n` + wrong.map(w => w.join(': ')).join('\n'));
   if (!news?.en?.length || !news.ar?.length) stop(`ui/news.json says nothing about ${version}`);
-  console.log(`${version}: fine`);
+  const added = JSON.parse(read('ui/added.json'))[version] ?? [];
+  console.log(`${version}: fine, with a red dot at ${added.map(a => a.id).join(', ') || 'nothing (ui/added.json)'}`);
 } else if (what === 'files') {
   const file = fs.readFileSync(path.join(folder, setup)), sha256 = crypto.createHash('sha256').update(file).digest('hex');
   const put = (name, text) => fs.writeFileSync(path.join(folder, name), text);

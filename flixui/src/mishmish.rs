@@ -28,9 +28,9 @@ const LOOKS: [(&str, &str, &str); 11] = [
 ];
 
 /// What it may do by itself, each with its place in the settings.
-const DOES: [(&str, &str); 13] = [
+const DOES: [(&str, &str); 14] = [
     ("does.walk", "does.walk"), ("does.climb", "does.climb"), ("does.sleep", "does.sleep"), ("does.dream", "does.dream"), ("does.dance", "does.dance"),
-    ("does.watch", "does.watch"), ("does.knock", "does.knock"), ("does.remind", "does.remind"), ("does.peek", "does.peek"), ("does.think", "does.think"),
+    ("does.watch", "does.watch"), ("does.knock", "does.knock"), ("does.remind", "does.remind"), ("does.bring", "does.bring"), ("does.peek", "does.peek"), ("does.think", "does.think"),
     ("does.paper", "does.paper"), ("does.tricks", "does.tricks"), ("does.slip", "does.slip"),
 ];
 
@@ -43,9 +43,35 @@ fn pc_icon(name: &str) -> String {
     icon(&format!("pc:{name}"))
 }
 
-/// The setting at a path such as "look.fur.color", under Mishmish's settings.
+/// The icon in a ring. The sheet makes a circle that begins an svg there faint
+/// (.needs circle:first-child, meant for the ring): the scissors begin with one.
+fn needs_icon(name: &str) -> String {
+    pc_icon(name).replacen("><circle ", r#"><circle opacity="0.16" "#, 1)
+}
+
+/// The setting at a path such as "look.fur.color", under Mishmish's settings. What is on the
+/// way and holds nothing (a word, a number) is begun again: indexing it would end the program.
 fn at<'a>(v: &'a mut Value, path: &str) -> &'a mut Value {
-    path.split('.').fold(&mut v["mishmish"], |v, k| &mut v[k])
+    ["mishmish"].into_iter().chain(path.split('.')).fold(v, |v, k| {
+        if !v.is_object() {
+            *v = json!({});
+        }
+        &mut v[k]
+    })
+}
+
+/// A look with its clothes changed to these.
+fn in_clothes(look: &Value, clothes: Value) -> Value {
+    let mut l = if look.is_object() { look.clone() } else { json!({}) };
+    l["clothes"] = clothes;
+    l
+}
+
+/// Clothes with one piece changed.
+fn with_piece(clothes: &Value, key: &str, piece: Value) -> Value {
+    let mut c = if clothes.is_object() { clothes.clone() } else { json!({}) };
+    c[key] = piece;
+    c
 }
 
 fn get<'a>(s: &'a State, path: &str) -> &'a Value {
@@ -55,6 +81,9 @@ fn get<'a>(s: &'a State, path: &str) -> &'a Value {
 /// Each of `b` in `a`: what is an object in both goes in deeper, as over() does.
 fn over(a: &mut Value, b: &Value) {
     if let Some(b) = b.as_object() {
+        if !a.is_object() {
+            *a = json!({});
+        }
         for (k, v) in b {
             if a[k].is_object() {
                 over(&mut a[k], v);
@@ -82,13 +111,50 @@ impl Panel {
         if (self.ready)(&src) { img.attr("src", src) } else { img }
     }
 
+    /// Something done with it: how it is, is asked soon after; what went wrong is told.
     fn friend_tell(&self, event: Value) {
-        (self.act)("friend_do", json!({ "event": event }));
+        self.ask("friend_do", json!({ "event": event }), |me, r| match r {
+            Ok(_) => me.friend_soon(300),
+            Err(e) => me.fail(&e),
+        });
+    }
+
+    /// Only told, with nothing after it but what went wrong.
+    fn friend_event(&self, kind: &str) {
+        self.ask("friend_do", json!({ "event": { "kind": kind } }), |me, r| if let Err(e) = r { me.fail(&e) });
+    }
+
+    /// How it is, asked once more before its turn comes (friendAsk).
+    fn friend_soon(&self, ms: u32) {
+        self.ask("later", json!({ "ms": ms }), |me, _| {
+            let looks = { let s = me.state.borrow(); s.page == "mishmish" && s.on("mishmish") };
+            if looks {
+                me.ask("friend_state", Value::Null, |me, r| {
+                    let now = r.ok().filter(|n| n["needs"].is_object()).unwrap_or(Value::Null);
+                    let mut s = me.state.borrow_mut();
+                    if s.friend_now != now {
+                        s.friend_now = now;
+                        me.dirty.set(true);
+                    }
+                });
+            }
+        });
     }
 
     pub(crate) fn pick_friend_tab(&self, k: &str) {
         self.state.borrow_mut().friend_tab = k.into();
         self.dirty.set(true);
+        // What there is to wear, if it is not known yet.
+        let known = !self.state.borrow().wardrobe.is_null();
+        if k == "clothes" && !known {
+            self.ask("friend_wardrobe", Value::Null, |me, r| match r {
+                Ok(all) => {
+                    me.state.borrow_mut().wardrobe = all;
+                    me.dirty.set(true);
+                }
+                Err(e) => me.fail(&e),
+            });
+        }
     }
 
     pub(crate) fn mishmish(&self, page: El, s: &State) -> El {
@@ -96,7 +162,7 @@ impl Panel {
         let on = s.on("mishmish");
         let en = s.en();
         let me = self.clone();
-        let call = h("button").class("ghost").attr("data-rows", "mishmish").text(s.t("m.call")).on_click(move || me.friend_tell(json!({ "kind": "call" })));
+        let call = h("button").class("ghost").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).text(s.t("m.call")).on_click(move || me.friend_tell(json!({ "kind": "call" })));
         let act = |text: String, event: Value, sign: &str| {
             let me = self.clone();
             h("button").class("ghost").html(&format!("{}<span>{}</span>", pc_icon(sign), escape(&text))).on_click(move || me.friend_tell(event.clone()))
@@ -108,14 +174,19 @@ impl Panel {
         let editor = if name_now.is_empty() { editor.child(h("div").attr("pseudo", "-webkit-input-placeholder").text(placeholder)) } else { editor.text(name_now) };
         let me = self.clone();
         let name = h("input").class("friend-name").attr("type", "text").attr("maxlength", "24").attr("spellcheck", "false").attr("placeholder", placeholder).attr("aria-label", s.t("m.name")).attr("title", s.t("m.name")).child(editor)
-            .on_commit(move |typed| me.change(|v| v["mishmish"]["name"] = Value::String(typed.trim().to_string())));
+            .on_commit(move |typed| me.change(|v| *at(v, "name") = Value::String(typed.trim().to_string())));
         // Back to its first day: that has to be pressed twice.
         let anew = self.sure(s, "m.anew", "", |me| {
-            me.friend_tell(json!({ "kind": "anew" }));
-            me.toast("m.anew.done", false);
-        }).id("friend-anew").attr("title", s.t("m.anew.note")).attr("data-rows", "mishmish");
+            me.ask("friend_do", json!({ "event": { "kind": "anew" } }), |me, r| match r {
+                Ok(_) => {
+                    me.toast("m.anew.done", false);
+                    me.friend_soon(300);
+                }
+                Err(e) => me.fail(&e),
+            });
+        }).id("friend-anew").attr("title", s.t("m.anew.note")).class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" });
         // How it is: the program says it while the page is open; away, nothing.
-        let now = &s.friend_now;
+        let now = if on { &s.friend_now } else { &Value::Null };
         let known = now["needs"].is_object();
         let doing = if known {
             let age = now["age"].as_i64().unwrap_or(1);
@@ -130,7 +201,7 @@ impl Panel {
         let needs = NEEDS.iter().map(|&(k, sign)| {
             let share = if k == "short" { 1.0 - now["hair"].as_f64().unwrap_or(1.0) } else { now["needs"][k].as_f64().unwrap_or(0.0) };
             let n = (share * 100.0).round() as i64;
-            let ring = format!(r#"<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><circle class="now" cx="32" cy="32" r="28" pathLength="100" stroke-dasharray="{n} 200"/></svg>{}"#, pc_icon(sign));
+            let ring = format!(r#"<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><circle class="now" cx="32" cy="32" r="28" pathLength="100" stroke-dasharray="{n} 200"/></svg>{}"#, needs_icon(sign));
             h("div").attr("data-need", k).class_if("low", known && n < 25)
                 .child(h("div").class("ring").html(&ring))
                 .child(h("div").child(h("b").text(if known { format!("\u{200e}{n}%") } else { String::new() })).child(h("span").text(s.t(&format!("m.{k}")))))
@@ -166,8 +237,8 @@ impl Panel {
                 .child(h("div").class("friend-head").child(name).child(anew))
                 .child(h("p").id("friend-doing").class("muted").text(doing))
                 .child(h("div").class("needs").children(needs))
-                .child(h("div").class("cares").attr("data-rows", "mishmish").child(h("span").class("muted").text(s.t("m.feed"))).children(feed))
-                .child(h("div").class("cares").attr("data-rows", "mishmish").children(cares)));
+                .child(h("div").class("cares").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).child(h("span").class("muted").text(s.t("m.feed"))).children(feed))
+                .child(h("div").class("cares").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).children(cares)));
         let tabs = h("div").class("tabs").attr("role", "tablist").children(TABS.iter().map(|&k| {
             let me = self.clone();
             let chosen = s.friend_tab == k;
@@ -242,6 +313,7 @@ impl Panel {
     }
 
     fn friend_look(&self, s: &State) -> Vec<El> {
+        let on = s.on("mishmish");
         let l = &s.settings["mishmish"]["look"];
         let first = &s.defaults["mishmish"]["look"];
         let en = s.en();
@@ -249,8 +321,7 @@ impl Panel {
         let made = |some: &Value, clothes: &Value| {
             let mut look = first.clone();
             over(&mut look, some);
-            look["clothes"] = clothes.clone();
-            look
+            in_clothes(&look, clothes.clone())
         };
         let mine = bare(l);
         let cards = LOOKS.iter().map(|&(ar, en_name, some)| {
@@ -259,11 +330,10 @@ impl Panel {
             let on = bare(&made(&some, &l["clothes"])) == mine;
             let first = first.clone();
             self.friend_card(&shown, on, if en { en_name } else { ar }, false, move |v| {
-                let clothes = v["mishmish"]["look"]["clothes"].clone();
+                let clothes = at(v, "look.clothes").clone();
                 let mut look = first.clone();
                 over(&mut look, &some);
-                look["clothes"] = clothes;
-                v["mishmish"]["look"] = look;
+                *at(v, "look") = in_clothes(&look, clothes);
             })
         });
         let skin = l["skin"].as_str().unwrap_or("");
@@ -276,7 +346,7 @@ impl Panel {
         };
         vec![
             self.group(s, "m.ready"),
-            h("div").class("picks").class("friend-looks").attr("data-rows", "mishmish").children(cards),
+            h("div").class("picks").class("friend-looks").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).children(cards),
             self.group(s, "m.fine"),
             self.f_rows(s, vec![
                 Some(self.f_row(s, "fur", vec![self.f_color(s, "look.fur.color", &FUR, None)])),
@@ -309,9 +379,9 @@ impl Panel {
     }
 
     fn friend_clothes(&self, s: &State) -> Vec<El> {
+        let on = s.on("mishmish");
         let w = &s.wardrobe;
         let Some(pieces) = w["pieces"].as_array() else {
-            (self.act)("friend_wardrobe", Value::Null);
             return Vec::new();
         };
         let en = s.en();
@@ -327,17 +397,14 @@ impl Panel {
         };
         // What carries it down is no part of an outfit.
         let dressed = |clothes: &Value| {
-            let mut c = clothes.clone();
-            c["chute"] = l["clothes"]["chute"].clone();
-            c
+            with_piece(clothes, "chute", l["clothes"]["chute"].clone())
         };
         let worn = same(&l["clothes"]);
         let outfits = w["outfits"].as_array().into_iter().flatten().map(|o| {
-            let mut look = l.clone();
-            look["clothes"] = o["clothes"].clone();
+            let look = in_clothes(l, o["clothes"].clone());
             let on = same(&dressed(&o["clothes"])) == worn;
             let put = dressed(&o["clothes"]);
-            self.friend_card(&look, on, &word(&o["names"]), false, move |v| v["mishmish"]["look"]["clothes"] = put.clone())
+            self.friend_card(&look, on, &word(&o["names"]), false, move |v| *at(v, "look.clothes") = put.clone())
         });
         // All there is of one piece, each kind alone on it, and its colors.
         let piece = |p: &Value| -> Vec<El> {
@@ -346,30 +413,27 @@ impl Panel {
             let kinds = p["kinds"].as_array().cloned().unwrap_or_default();
             let model = kinds.iter().find(|m| m["key"] == now["kind"]).cloned();
             let card = |kind: &str, name: String| {
-                let mut look = l.clone();
-                let mut clothes = s.defaults["mishmish"]["look"]["clothes"].clone();
                 let mut one = none.clone();
                 one["kind"] = json!(kind);
-                clothes[&key] = one.clone();
-                look["clothes"] = clothes;
+                let look = in_clothes(l, with_piece(&s.defaults["mishmish"]["look"]["clothes"], &key, one.clone()));
                 let key = key.clone();
-                self.friend_card(&look, Some(kind) == now["kind"].as_str(), &name, key == "chute" && kind != "none", move |v| v["mishmish"]["look"]["clothes"][&key] = one.clone())
+                self.friend_card(&look, Some(kind) == now["kind"].as_str(), &name, key == "chute" && kind != "none", move |v| *at(v, &format!("look.clothes.{key}")) = one.clone())
             };
-            let mut out = vec![h("div").class("picks").class("friend-looks").attr("data-rows", "mishmish").attr("data-piece", &key)
+            let mut out = vec![h("div").class("picks").class("friend-looks").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).attr("data-piece", &key)
                 .child(card("none", word(&p["none"])))
                 .children(kinds.iter().map(|m| card(m["key"].as_str().unwrap_or(""), word(&m["names"]))))];
             if let Some(model) = model {
                 let swatch = |part: &str, name: &str| {
                     let shown = now[part].as_str().filter(|c| !c.is_empty()).or(model[part].as_str()).unwrap_or("").to_string();
                     let (key, part) = (key.clone(), part.to_string());
-                    self.color(&shown, move |v, c| v["mishmish"]["look"]["clothes"][&key][&part] = json!(c)).attr("title", s.t(name)).attr("aria-label", format!("{}: {}", word(&p["names"]), s.t(name)))
+                    self.color(&shown, move |v, c| *at(v, &format!("look.clothes.{key}.{part}")) = json!(c)).attr("title", s.t(name)).attr("aria-label", format!("{}: {}", word(&p["names"]), s.t(name)))
                 };
                 let k2 = key.clone();
                 let me = self.clone();
                 let back = h("button").class("ghost").text(s.t("m.usual")).hidden_if(now["color"].as_str().unwrap_or("").is_empty() && now["second"].as_str().unwrap_or("").is_empty())
                     .on_click(move || me.change(|v| {
-                        v["mishmish"]["look"]["clothes"][&k2]["color"] = json!("");
-                        v["mishmish"]["look"]["clothes"][&k2]["second"] = json!("");
+                        *at(v, &format!("look.clothes.{k2}.color")) = json!("");
+                        *at(v, &format!("look.clothes.{k2}.second")) = json!("");
                     }));
                 let mut controls = vec![back, swatch("color", "m.color")];
                 if model["second"].as_str().is_some_and(|c| !c.is_empty()) {
@@ -395,9 +459,9 @@ impl Panel {
         });
         let mut out = vec![
             self.group(s, "m.outfits"),
-            h("div").class("picks").class("friend-looks").attr("data-rows", "mishmish").attr("data-piece", "outfits").children(outfits),
+            h("div").class("picks").class("friend-looks").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).attr("data-piece", "outfits").children(outfits),
             self.group(s, "m.pieces"),
-            h("div").class("friend-pieces").attr("data-rows", "mishmish").children(chips),
+            h("div").class("friend-pieces").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).children(chips),
         ];
         if let Some(open) = open {
             out.extend(piece(open));
@@ -406,12 +470,13 @@ impl Panel {
             out.push(self.group(s, "m.chute"));
             out.extend(piece(chute));
             let me = self.clone();
-            out.push(h("button").class("ghost").class("friend-try").text(s.t("m.try")).attr_if("disabled", "", !s.on("mishmish")).on_click(move || me.friend_tell(json!({ "kind": "dive" }))));
+            out.push(h("button").class("ghost").class("friend-try").text(s.t("m.try")).attr_if("disabled", "", !s.on("mishmish")).on_click(move || me.friend_event("dive")));
         }
         out
     }
 
     fn friend_does(&self, s: &State) -> Vec<El> {
+        let on = s.on("mishmish");
         let m = &s.settings["mishmish"];
         let en = s.en();
         let sound = m["sound"].as_bool().unwrap_or(false);
@@ -422,20 +487,21 @@ impl Panel {
             for (n, sc) in s.screens.iter().enumerate().filter(|(_, sc)| !sc.primary) {
                 where_.push((sc.name.clone(), format!("{} {}", s.t("screen"), n + 1)));
             }
-            first.push(Some(self.f_row(s, "where", vec![self.seg(where_, m["screen"].as_str().unwrap_or(""), |v, x| v["mishmish"]["screen"] = json!(x))])));
+            first.push(Some(self.f_row(s, "where", vec![self.seg(where_, m["screen"].as_str().unwrap_or(""), |v, x| *at(v, "screen") = json!(x))])));
         }
         first.push(Some(self.f_number(s, "high", "size", 60.0, 300.0)));
         first.push(Some(self.f_number(s, "activity", "activity", 0.0, 100.0)));
+        first.push(Some(self.f_flip(s, "saves", "saves")));
         first.push(Some(self.f_flip(s, "sound", "sound")));
         first.push(sound.then(|| self.f_number(s, "volume", "volume", 0.0, 100.0)));
         // A length of time, one of these: in seconds, or in so many of them.
-        let long = |k: &str, path: &'static str, all: &[i64], of: i64| {
+        let long = |k: &str, path: &'static str, all: &[i64], of: i64, never: &str| {
             let now = get(s, path).as_i64().unwrap_or(0);
             let mut some: Vec<i64> = all.to_vec();
             if !some.contains(&now) {
                 some.insert(0, now);
             }
-            let words = some.iter().map(|&n| (n.to_string(), time_words(n * of, en, s))).collect();
+            let words = some.iter().map(|&n| (n.to_string(), if n == 0 { s.t(never) } else { time_words(n.saturating_mul(of), en, s) })).collect();
             self.f_row(s, k, vec![self.select(words, &now.to_string(), move |v, x| *at(v, path) = json!(x.parse::<i64>().unwrap_or(0)))])
         };
         let kinds = {
@@ -450,21 +516,31 @@ impl Panel {
                         me.toast("m.kind.one", false);
                         return;
                     }
-                    me.change(|v| v["mishmish"]["notes"]["kinds"][k] = json!(!on));
+                    me.change(|v| *at(v, &format!("notes.kinds.{k}")) = json!(!on));
                 })
             }))
         };
+        // A sheet of one's own: its button gives one, while Mishmish is there.
+        let pen = {
+            let me = self.clone();
+            h("button").class("ghost").text(s.t("m.pen.do")).attr_if("disabled", "", !on).on_click(move || me.friend_event("write"))
+        };
         vec![
             self.f_rows(s, first),
+            self.group(s, "m.own"),
+            self.f_rows(s, vec![
+                Some(self.f_row(s, "pen", vec![pen])),
+                Some(long("own.stays", "notes.own", &[900, 1800, 3600, 10800, 21600, 43200, 86400, 259200, 604800, 0], 1, "m.never")),
+            ]),
             self.group(s, "m.notes"),
             self.f_rows(s, vec![
                 Some(self.f_flip(s, "note", "does.note")),
-                note.then(|| long("stays", "notes.stays", &[15, 30, 60, 120, 180, 300, 600, 1800, 3600, 0], 1)),
-                note.then(|| long("every", "notes.every", &[10, 20, 30, 60, 120, 180, 360, 720, 1440], 60)),
+                note.then(|| long("stays", "notes.stays", &[15, 30, 60, 120, 180, 300, 600, 1800, 3600, 0], 1, "m.until")),
+                note.then(|| long("every", "notes.every", &[10, 20, 30, 60, 120, 180, 360, 720, 1440], 60, "m.until")),
                 note.then(|| self.f_row(s, "kinds", vec![kinds])),
             ]),
             self.group(s, "m.does"),
-            h("div").class("rows").class("two").class_if("off", !s.on("mishmish")).attr("data-rows", "mishmish").children(DOES.iter().map(|&(k, path)| self.f_flip(s, k, path))),
+            h("div").class("rows").class("two").class_if("off", !on).attr("data-rows", "mishmish").var("pointer-events", if on { "auto" } else { "none" }).children(DOES.iter().map(|&(k, path)| self.f_flip(s, k, path))),
         ]
     }
 }
@@ -484,28 +560,71 @@ fn age_words(n: i64, en: bool) -> String {
 
 /// A length of time in words, as fTime says it.
 fn time_words(secs: i64, en: bool, s: &State) -> String {
-    let count = |n: i64, one: &str, two: &str, few: &str, many: &str, en_one: &str, en_more: &str| {
-        if en {
-            format!("{n} {}", if n == 1 { en_one } else { en_more })
-        } else {
-            match n {
-                1 => one.to_string(),
-                2 => two.to_string(),
-                _ => format!("{n} {}", if n < 11 { few } else { many }),
-            }
-        }
+    // Arabic has words of their own for one and for two; from eleven on the other plural.
+    let count = |n: f64, ar: [&str; 4], one: &str, more: &str| match n {
+        _ if en => format!("{} {}", fmt(n), if n == 1.0 { one } else { more }),
+        1.0 => ar[0].to_string(),
+        2.0 => ar[1].to_string(),
+        _ => format!("{} {}", fmt(n), if n < 11.0 { ar[2] } else { ar[3] }),
     };
+    let n = secs as f64;
     if secs == 0 {
         s.t("m.until")
     } else if secs < 60 {
         if en { format!("{secs} seconds") } else { format!("{secs} ثانية") }
     } else if secs < 3600 {
-        count(secs / 60, "دقيقة", "دقيقتان", "دقائق", "دقيقة", "minute", "minutes")
+        count(n / 60.0, ["دقيقة", "دقيقتان", "دقائق", "دقيقة"], "minute", "minutes")
+    } else if secs % 86400 != 0 {
+        count(n / 3600.0, ["ساعة", "ساعتان", "ساعات", "ساعة"], "hour", "hours")
     } else {
-        let h = secs as f64 / 3600.0;
-        if h.fract() != 0.0 {
-            return if en { format!("{} hours", fmt(h)) } else { format!("{} ساعة", fmt(h)) };
+        count(n / 86400.0, ["يوم", "يومان", "أيام", "أيام"], "day", "days")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notch::tests::{odd, press, window, words};
+
+    fn page(p: &Panel, tab: &str) -> El {
+        p.state.borrow_mut().friend_tab = tab.into();
+        p.mishmish(h("div"), &p.state.borrow())
+    }
+
+    #[test]
+    fn odd_settings_end_nothing() {
+        let part = window("mishmish", json!("as it is")).state.borrow().settings["mishmish"].clone();
+        let kinds = json!([{ "key": "none", "names": ["بدون", "None"] }, { "key": "cap", "names": ["قبعة", "Cap"], "color": "#ff0000", "second": "" }]);
+        let known = json!({ "pieces": [{ "key": "hat", "names": ["قبعة", "Hat"], "kinds": kinds }], "outfits": [{ "key": "a", "names": ["أ", "A"], "clothes": {} }, 4] });
+        for to in odd(&part) {
+            for wardrobe in [Value::Null, json!(5), json!({ "pieces": [1, null], "outfits": "x" }), known.clone()] {
+                for tab in TABS {
+                    let p = window("mishmish", to.clone());
+                    p.state.borrow_mut().wardrobe = wardrobe.clone();
+                    p.state.borrow_mut().friend_now = to.clone();
+                    press(&page(&p, tab));
+                    page(&p, tab);
+                }
+            }
         }
-        count(h as i64, "ساعة", "ساعتان", "ساعات", "ساعة", "hour", "hours")
+    }
+
+    #[test]
+    fn a_length_of_time_in_words() {
+        let p = window("mishmish", json!("as it is"));
+        let s = p.state.borrow();
+        for (secs, en, ar) in [(45, "45 seconds", "45 ثانية"), (900, "15 minutes", "15 دقيقة"), (3600, "1 hour", "ساعة"), (10800, "3 hours", "3 ساعات"), (86400, "1 day", "يوم"), (259200, "3 days", "3 أيام"), (604800, "7 days", "7 أيام")] {
+            assert_eq!((time_words(secs, true, &s).as_str(), time_words(secs, false, &s).as_str()), (en, ar));
+        }
+    }
+
+    #[test]
+    fn all_it_does_is_offered() {
+        let p = window("mishmish", json!("as it is"));
+        let does = words(&page(&p, "does"));
+        for k in ["m.own", "m.never", "m.saves", "m.does.bring"] {
+            let word = p.state.borrow().t(k);
+            assert!(word != k && does.contains(&word), "{k}: {word}");
+        }
     }
 }

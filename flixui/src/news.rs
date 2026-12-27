@@ -72,7 +72,7 @@ impl Panel {
     /// This version's news was read: saved at once.
     fn read_news(&self) {
         let mine = self.state.borrow().up.mine.clone();
-        self.change(|v| v["seen"] = Value::from(mine));
+        self.change(|v| crate::panel::set(v, &["seen"], Value::from(mine)));
     }
 
     /// The card over the window, as news() builds it.

@@ -1,5 +1,6 @@
 //! The dock's page, as panel-dock.js builds it: its icons, how they look and where they are.
 use crate::controls::{auto_dir, whole};
+use crate::panel::set;
 use crate::dom::{h, El, Files};
 use crate::panel::{Panel, State};
 use serde_json::{json, Value};
@@ -97,6 +98,37 @@ fn settle_place(kids: &[[f32; 4]], now: Option<usize>, n: usize, x: f32, y: f32,
     after.unwrap_or_else(|| line.last().map_or(n, |&l| l + 1))
 }
 
+/// Which icon is open after one went from a place to another.
+fn after_move(open: i64, from: i64, to: i64) -> i64 {
+    if open < 0 {
+        return -1;
+    }
+    if open == from {
+        return to;
+    }
+    let left = if open > from { open - 1 } else { open };
+    if left >= to { left + 1 } else { left }
+}
+
+/// The item whose settings were open, to change it: where it was, or where it is now if the
+/// dock itself moved it meanwhile; none when it is gone.
+fn item_mut<'a>(v: &'a mut Value, i: usize, path: &str) -> Option<&'a mut Value> {
+    let items = v.pointer_mut("/dock/items").and_then(Value::as_array_mut)?;
+    let is = |item: &Value| item.is_object() && item["path"].as_str() == Some(path);
+    let at = if items.get(i).is_some_and(is) { i } else { items.iter().position(is)? };
+    items.get_mut(at)
+}
+
+/// An address of Windows' own or of the web: it takes no start options.
+fn is_web(path: &str) -> bool {
+    path.starts_with("shell:") || path.find("://").is_some_and(|at| at >= 2 && path[..at].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+}
+
+/// Whether Ctrl is held.
+fn ctrl() -> bool {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 }
+}
+
 pub(crate) fn picture(item: &Value) -> El {
     let key = json!({ "icon": item["icon"].as_str().unwrap_or(""), "path": if item["icon"].as_str().is_some_and(|i| !i.is_empty()) { "" } else { item["path"].as_str().unwrap_or("") } });
     h("canvas").attr("width", "64").attr("height", "64").attr("src", format!("dock:{key}"))
@@ -133,7 +165,7 @@ impl Panel {
         };
         self.state.borrow_mut().dock_item = at as i64;
         self.change(|v| {
-            if let Some(items) = v["dock"]["items"].as_array_mut() {
+            if let Some(items) = v.pointer_mut("/dock/items").and_then(Value::as_array_mut) {
                 items.insert(at, item);
             }
         });
@@ -191,20 +223,48 @@ impl Panel {
         if d.off {
             self.remove_dock(d.from);
         } else if to != d.from {
-            let open = self.state.borrow().dock_item;
-            let mut chosen = None;
-            self.change(|v| {
-                if let Some(items) = v["dock"]["items"].as_array_mut().filter(|a| d.from < a.len() && to < a.len()) {
-                    chosen = usize::try_from(open).ok().and_then(|o| items.get(o).cloned());
-                    let item = items.remove(d.from);
-                    items.insert(to, item);
-                    if let Some(c) = &chosen {
-                        chosen = items.iter().position(|x| x == c).map(|p| serde_json::json!(p));
-                    }
-                }
-            });
-            self.state.borrow_mut().dock_item = chosen.and_then(|c| c.as_i64()).unwrap_or(-1);
+            self.move_dock(d.from, to);
         }
+    }
+
+    /// An icon goes to another place; the open one stays open.
+    fn move_dock(&self, from: usize, to: usize) {
+        let mut moved = false;
+        self.change(|v| {
+            if let Some(items) = v.pointer_mut("/dock/items").and_then(Value::as_array_mut).filter(|a| from < a.len() && to < a.len()) {
+                let item = items.remove(from);
+                items.insert(to, item);
+                moved = true;
+            }
+        });
+        if moved {
+            let mut s = self.state.borrow_mut();
+            s.dock_item = after_move(s.dock_item, from as i64, to as i64);
+        }
+    }
+
+    /// The same with the keyboard: Delete takes it off, Ctrl and an arrow moves it.
+    fn nudge_dock(&self, i: usize, code: u32, ctrl: bool) -> bool {
+        let (locked, n) = {
+            let s = self.state.borrow();
+            let d = &s.settings["dock"];
+            (d["locked"].as_bool().unwrap_or(false), d["items"].as_array().map_or(0, Vec::len))
+        };
+        let to = match code {
+            _ if locked => return false,
+            0x2E => {
+                self.remove_dock(i);
+                return true;
+            }
+            0x25 if ctrl => i.checked_sub(1),
+            0x27 if ctrl => Some(i + 1),
+            _ => None,
+        };
+        let Some(to) = to.filter(|&to| to < n) else {
+            return false;
+        };
+        self.move_dock(i, to);
+        true
     }
 
     /// Files from outside, as dockFiles takes them: over the icons they open a place where they
@@ -242,7 +302,7 @@ impl Panel {
                         }
                         me.state.borrow_mut().dock_item = -1;
                         me.change(|v| {
-                            if let Some(all) = v["dock"]["items"].as_array_mut() {
+                            if let Some(all) = v.pointer_mut("/dock/items").and_then(Value::as_array_mut) {
                                 let at = at.min(all.len());
                                 for (k, item) in items.into_iter().enumerate() {
                                     all.insert(at + k, item);
@@ -288,7 +348,7 @@ impl Panel {
     fn remove_dock(&self, i: usize) {
         let mut gone = None;
         self.change(|v| {
-            if let Some(items) = v["dock"]["items"].as_array_mut().filter(|a| i < a.len()) {
+            if let Some(items) = v.pointer_mut("/dock/items").and_then(Value::as_array_mut).filter(|a| i < a.len()) {
                 gone = Some(items.remove(i));
             }
         });
@@ -303,24 +363,26 @@ impl Panel {
         let open = if s.dock_item >= 0 && (s.dock_item as usize) < items.len() { s.dock_item } else { -1 };
         let num = |k: &'static str, min: f64, max: f64, note: bool| {
             let name = format!("n.{k}");
-            self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![self.number(min, max, d[k].as_f64().unwrap_or(min), move |v, n| v["dock"][k] = whole(n))])
+            self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![self.number(min, max, d[k].as_f64().unwrap_or(min), move |v, n| set(v, &["dock", k], whole(n)))])
         };
-        let flag = |k: &'static str| self.toggle(d[k].as_bool().unwrap_or(false), move |v, on| v["dock"][k] = Value::Bool(on));
-        let color = |k: &'static str| self.color(d[k].as_str().unwrap_or("#ffffff"), move |v, c| v["dock"][k] = Value::String(c.into()));
-        let seg = |k: &'static str, options: Vec<(String, String)>| self.seg(options, d[k].as_str().unwrap_or(""), move |v, o| v["dock"][k] = Value::String(o.into()));
+        let flag = |k: &'static str| self.toggle(d[k].as_bool().unwrap_or(false), move |v, on| set(v, &["dock", k], Value::Bool(on)));
+        let color = |k: &'static str| self.color(d[k].as_str().unwrap_or("#ffffff"), move |v, c| set(v, &["dock", k], Value::String(c.into())));
+        let seg = |k: &'static str, options: Vec<(String, String)>| self.seg(options, d[k].as_str().unwrap_or(""), move |v, o| set(v, &["dock", k], Value::String(o.into())));
         let ghost = |text: String| h("button").class("ghost").text(text);
 
         // The icons, side by side; pressed, one opens its settings below.
         // In the order they are while one is in the hand; each keeps its key as it moves.
         let order: Vec<usize> = s.dock_drag.as_ref().filter(|d| d.order.len() == items.len()).map_or_else(|| (0..items.len()).collect(), |d| d.order.clone());
+        // An icon's key goes with it, so that the focus does too: what it opens, and which of those.
+        let names: Vec<String> = items.iter().enumerate().map(|(i, item)| format!("dock-{}-{}", items[..i].iter().filter(|o| o["path"] == item["path"]).count(), item["path"].as_str().unwrap_or(""))).collect();
         let sliding = s.dock_drag.is_some() || s.dock_files.is_some();
         let mut icons: Vec<El> = order.iter().filter_map(|&i| items.get(i).map(|item| (i, item))).map(|(i, item)| {
             let line = item["path"].as_str() == Some("-");
             let name = if line { s.t("n.line") } else { item["name"].as_str().unwrap_or("").to_string() };
-            let (me, dragged, dropped) = (self.clone(), self.clone(), self.clone());
+            let (me, dragged, dropped, nudged) = (self.clone(), self.clone(), self.clone(), self.clone());
             let held = s.dock_drag.as_ref().filter(|d| d.from == i && d.hand.is_some());
             // The others slide to their new places as one is put among them.
-            h("button").key(format!("dock-{i}")).attr_if("data-slide", "", held.is_none() && sliding).class("dock-icon").class_if("line", line).class_if("on", i as i64 == open).class_if("held", held.is_some()).class_if("gone", held.is_some_and(|d| d.off))
+            h("button").key(names[i].clone()).attr_if("data-slide", "", held.is_none() && sliding).class("dock-icon").class_if("line", line).class_if("on", i as i64 == open).class_if("held", held.is_some()).class_if("gone", held.is_some_and(|d| d.off))
                 .attr("title", name.clone()).attr("aria-label", name).attr("aria-pressed", if i as i64 == open { "true" } else { "false" })
                 .on_click(move || {
                     // The click that comes with letting go after a drag is none.
@@ -331,6 +393,7 @@ impl Panel {
                 })
                 .on_drag(move |x, y, _, _| dragged.dock_drag_to(i, x, y))
                 .on_drop(move |done| dropped.dock_drop(done))
+                .on_key(move |code| nudged.nudge_dock(i, code, ctrl()))
                 .child(if line { h("i") } else { picture(item) })
         }).collect();
         // The place files dragged from outside open among them.
@@ -348,7 +411,7 @@ impl Panel {
                     ghost(format!("{} «{name}»", s.t("n.undo"))).on_click(move || {
                         me.state.borrow_mut().dock_gone = None;
                         me.change(|v| {
-                            if let Some(items) = v["dock"]["items"].as_array_mut() {
+                            if let Some(items) = v.pointer_mut("/dock/items").and_then(Value::as_array_mut) {
                                 let at = at.min(items.len());
                                 items.insert(at, item.clone());
                             }
@@ -365,18 +428,22 @@ impl Panel {
                 let text = |k: &'static str, note: bool| {
                     let value = item[k].as_str().unwrap_or("");
                     let name = format!("n.{k}");
-                    let me = self.clone();
+                    let (me, path) = (self.clone(), path.to_string());
                     let field = text_field(value, if k == "name" { auto_dir(value) } else { "ltr" }).attr("aria-label", s.t(&name)).attr_if("data-dir-auto", "", k == "name").on_commit(move |typed| {
                         let v = typed.trim().to_string();
                         if k == "path" && v.is_empty() {
                             me.dirty.set(true);
                             return;
                         }
-                        me.change(|s| s["dock"]["items"][i][k] = Value::String(v));
+                        me.change(|s| {
+                            if let Some(item) = item_mut(s, i, &path) {
+                                item[k] = Value::String(v);
+                            }
+                        });
                     });
                     self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![field])
                 };
-                let web = path.starts_with("shell:") || path.find("://").is_some_and(|at| at >= 2 && path[..at].chars().all(|c| c.is_alphanumeric() || c == '_'));
+                let web = is_web(path);
                 let mut rows = Vec::new();
                 if !line {
                     rows.push(text("name", false));
@@ -388,20 +455,28 @@ impl Panel {
                     rows.push(text("args", true));
                 }
                 if !line {
-                    let own = item["icon"].as_str().is_some().then(|| {
-                        let me = self.clone();
+                    let own = item["icon"].as_str().is_some_and(|icon| !icon.is_empty()).then(|| {
+                        let (me, path) = (self.clone(), path.to_string());
                         ghost(s.t("n.icon.own")).on_click(move || me.change(|v| {
-                            if let Some(o) = v["dock"]["items"][i].as_object_mut() {
+                            if let Some(o) = item_mut(v, i, &path).and_then(Value::as_object_mut) {
                                 o.remove("icon");
                             }
                         }))
                     });
-                    let me = self.clone();
-                    rows.push(self.row(&s.t("n.icon"), "", own.into_iter().chain(Some(ghost(s.t("n.icon.do")).on_click(move || me.ask("dock_icon", Value::Null, move |me, r| match r {
-                        Ok(Value::String(icon)) if !icon.is_empty() => me.change(|v| v["dock"]["items"][i]["icon"] = Value::String(icon)),
-                        Err(e) => me.fail(&e),
-                        _ => {}
-                    })))).collect()));
+                    let (me, path) = (self.clone(), path.to_string());
+                    let change = ghost(s.t("n.icon.do")).on_click(move || {
+                        let path = path.clone();
+                        me.ask("dock_icon", Value::Null, move |me, r| match r {
+                            Ok(Value::String(icon)) if !icon.is_empty() => me.change(|v| {
+                                if let Some(item) = item_mut(v, i, &path) {
+                                    item["icon"] = Value::String(icon);
+                                }
+                            }),
+                            Err(e) => me.fail(&e),
+                            _ => {}
+                        });
+                    });
+                    rows.push(self.row(&s.t("n.icon"), "", own.into_iter().chain(Some(change)).collect()));
                 }
                 let me = self.clone();
                 rows.push(self.row(&s.t("n.gone"), "", vec![h("button").class("ghost").class("danger").text(s.t("n.remove")).on_click(move || me.remove_dock(i))]));
@@ -424,15 +499,13 @@ impl Panel {
         // The ready-made background these settings are, if they are one.
         let ready = GROUNDS.iter().find(|g| d["back"].as_str() == Some(g.1) && [("fill", g.2), ("blur", g.3), ("radius", g.4), ("pad", g.5), ("border", g.6)].iter().all(|(k, v)| d[*k].as_f64() == Some(*v as f64))).map_or("", |g| g.0);
         let grounds = GROUNDS.iter().map(|g| (g.0.to_string(), s.t(&format!("g.{}", g.0)))).collect();
-        let me = self.clone();
         let ready = self.seg(grounds, ready, move |v, k| {
             if let Some(g) = GROUNDS.iter().find(|g| g.0 == k) {
-                v["dock"]["back"] = Value::String(g.1.into());
+                set(v, &["dock", "back"], Value::String(g.1.into()));
                 for (key, n) in [("fill", g.2), ("blur", g.3), ("radius", g.4), ("pad", g.5), ("border", g.6)] {
-                    v["dock"][key] = Value::from(n);
+                    set(v, &["dock", key], Value::from(n));
                 }
             }
-            let _ = &me;
         });
         let fonts: Vec<(String, String)> = {
             let now = d["font"].as_str().unwrap_or("").to_string();
@@ -444,7 +517,7 @@ impl Panel {
             }
             all.into_iter().map(|f| (f.clone(), f)).collect()
         };
-        let turned = |k: &'static str, min: f64, max: f64| self.number(min, max, 100.0 - d[k].as_f64().unwrap_or(0.0), move |v, n| v["dock"][k] = whole(100.0 - n));
+        let turned = |k: &'static str, min: f64, max: f64| self.number(min, max, 100.0 - d[k].as_f64().unwrap_or(0.0), move |v, n| set(v, &["dock", k], whole(100.0 - n)));
 
         // On which screen: the main one, all, or another.
         let mut where_ = vec![("primary".to_string(), s.t("mo.primary")), ("all".to_string(), s.t("mo.all"))];
@@ -460,14 +533,14 @@ impl Panel {
         let edges = ["bottom", "top", "right", "left"].iter().map(|e| (e.to_string(), s.t(&format!("n.{e}")))).collect();
         let away = |k: &'static str| {
             self.row(&s.t(&format!("n.{k}")), &s.t(&format!("n.{k}.note")), vec![self.number(0.0, 400.0, d[k].as_f64().unwrap_or(0.0), move |v, n| {
-                v["dock"][k] = whole(n);
+                set(v, &["dock", k], whole(n));
                 // Only from an edge: what is in the open goes back to one.
                 let free: Vec<String> = v["dock"]["places"].as_object().map(|p| p.keys().filter(|s| v["dock"]["sides"][s.as_str()].as_str().is_none_or(str::is_empty)).cloned().collect()).unwrap_or_default();
                 for s in free {
-                    if let Some(p) = v["dock"]["places"].as_object_mut() {
+                    if let Some(p) = v.pointer_mut("/dock/places").and_then(Value::as_object_mut) {
                         p.remove(&s);
                     }
-                    if let Some(p) = v["dock"]["sides"].as_object_mut() {
+                    if let Some(p) = v.pointer_mut("/dock/sides").and_then(Value::as_object_mut) {
                         p.remove(&s);
                     }
                 }
@@ -476,7 +549,11 @@ impl Panel {
         let (m_reset, m_do) = (self.clone(), self.clone());
         let mut moves = Vec::new();
         if places > 0 {
-            moves.push(ghost(s.t("n.move.reset")).on_click(move || (m_reset.act)("dock_reset", Value::Null)));
+            moves.push(ghost(s.t("n.move.reset")).on_click(move || m_reset.ask("dock_reset", Value::Null, |me, r| {
+                if let Err(e) = r {
+                    me.fail(&e);
+                }
+            })));
         }
         moves.push(ghost(s.t("n.move.do")).on_click(move || (m_do.act)("desk_arrange", json!({ "on": true }))));
         let hides = ["behind", "never", "max", "cover", "always"].iter().map(|k| (k.to_string(), s.t(&format!("n.{k}")))).collect();
@@ -494,7 +571,7 @@ impl Panel {
                 num("blur", 0.0, 100.0, true),
                 num("radius", 0.0, 60.0, false),
                 num("pad", 0.0, 30.0, false),
-                self.row(&s.t("n.border"), &s.t("n.border.note"), vec![self.number(0.0, 100.0, d["border"].as_f64().unwrap_or(0.0), |v, n| v["dock"]["border"] = whole(n)), color("borderColor")]),
+                self.row(&s.t("n.border"), &s.t("n.border.note"), vec![self.number(0.0, 100.0, d["border"].as_f64().unwrap_or(0.0), |v, n| set(v, &["dock", "border"], whole(n))), color("borderColor")]),
             ]))
             .child(self.group(s, "n.look"))
             .child(self.rows(s, "dock", vec![
@@ -503,7 +580,7 @@ impl Panel {
                 num("grow", 100.0, 250.0, true),
                 num("spread", 0.0, 4.0, true),
                 self.row(&s.t("n.labels"), &s.t("n.labels.note"), vec![color("labelColor"), flag("labels")]),
-                self.row(&s.t("n.font"), "", vec![self.select(fonts, d["font"].as_str().unwrap_or(""), |v, f| v["dock"]["font"] = Value::String(f.into()))]),
+                self.row(&s.t("n.font"), "", vec![self.select(fonts, d["font"].as_str().unwrap_or(""), |v, f| set(v, &["dock", "font"], Value::String(f.into())))]),
                 num("fontSize", 9.0, 30.0, false),
                 self.row(&s.t("n.dots"), &s.t("n.dots.note"), vec![color("dotColor"), flag("dots")]),
                 self.row(&s.t("n.bounce"), "", vec![flag("bounce")]),
@@ -521,15 +598,57 @@ impl Panel {
                 self.row(&s.t("n.monitor"), "", vec![seg("monitor", where_)]),
                 self.row(&s.t("n.move"), &s.t("n.move.note"), vec![h("div").class("choices").children(moves)]),
                 self.row(&s.t("n.edge"), &s.t("n.edge.note"), vec![self.seg(edges, &edge, |v, e| {
-                    v["dock"]["edge"] = Value::String(e.into());
-                    v["dock"]["places"] = json!({});
-                    v["dock"]["sides"] = json!({});
+                    set(v, &["dock", "edge"], Value::String(e.into()));
+                    set(v, &["dock", "places"], json!({}));
+                    set(v, &["dock", "sides"], json!({}));
                 })]),
                 away("offset"),
                 away("sideOffset"),
-                self.row(&s.t("n.hide"), &s.t("n.hide.note"), vec![self.select(hides, d["hide"].as_str().unwrap_or(""), |v, k| v["dock"]["hide"] = Value::String(k.into()))]),
+                self.row(&s.t("n.hide"), &s.t("n.hide.note"), vec![self.select(hides, d["hide"].as_str().unwrap_or(""), |v, k| set(v, &["dock", "hide"], Value::String(k.into())))]),
                 self.row(&s.t("n.out"), &s.t("n.out.note"), vec![seg("off", vec![("remove".into(), s.t("n.remove.it")), ("shortcut".into(), s.t("n.shortcut"))])]),
                 self.row(&s.t("n.locked"), &s.t("n.locked.note"), vec![flag("locked")]),
             ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_open_icon_stays_open_when_icons_move() {
+        assert_eq!(after_move(-1, 0, 2), -1);
+        assert_eq!(after_move(0, 0, 2), 2);
+        assert_eq!(after_move(1, 0, 2), 0);
+        assert_eq!(after_move(1, 2, 0), 2);
+        assert_eq!(after_move(3, 0, 2), 3);
+    }
+
+    #[test]
+    fn an_item_is_found_where_it_went() {
+        let mut v = json!({"dock": {"items": [null, {"path": "b"}, {"path": "a"}]}});
+        assert_eq!(item_mut(&mut v, 0, "a").map(|i| i["path"].clone()), Some(json!("a")));
+        assert!(item_mut(&mut v, 9, "gone").is_none());
+        assert!(item_mut(&mut json!({"dock": 3}), 0, "a").is_none());
+    }
+
+    #[test]
+    fn addresses_are_told_from_files() {
+        assert!(is_web("https://a.b") && is_web("shell:AppsFolder"));
+        assert!(!is_web("C:/a.exe") && !is_web("a://b") && !is_web("ع://b"));
+    }
+
+    #[test]
+    fn keys_move_and_remove_icons() {
+        let p = Panel::new(json!({"dock": {"items": [{"path": "a"}, {"path": "b"}]}}), String::new());
+        let first = || p.state.borrow().settings["dock"]["items"][0]["path"].clone();
+        assert!(!p.nudge_dock(0, 0x25, true) && !p.nudge_dock(1, 0x27, true) && !p.nudge_dock(0, 0x27, false));
+        assert!(p.nudge_dock(0, 0x27, true));
+        assert_eq!(first(), "b");
+        assert!(p.nudge_dock(0, 0x2E, false));
+        assert_eq!(first(), "a");
+        p.state.borrow_mut().settings["dock"]["locked"] = json!(true);
+        assert!(!p.nudge_dock(0, 0x2E, false));
     }
 }

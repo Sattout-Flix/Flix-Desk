@@ -160,6 +160,7 @@ function deskPage() {
     body.replaceChildren(part);
     times.hidden = k !== 'prayers';
     times.replaceChildren(...k === 'prayers' ? reckon() : []);
+    dots();
   }
   draw();
 

@@ -2,10 +2,10 @@
 //! screen, and for each piece its look, its size, how clear it is, its blur.
 //! The looks are those of desk/looks.js, each as it really is, at this minute.
 use crate::calendar::{self, Kind};
-use crate::controls::{label, whole};
+use crate::controls::{editor, label, whole};
 use crate::dom::{h, parse_html, El};
 use crate::pages::minutes;
-use crate::panel::{Panel, State};
+use crate::panel::{set, Panel, State};
 use serde_json::Value;
 
 const ITEMS: [&str; 6] = ["clock", "date", "prayers", "reminders", "verse", "hadith"];
@@ -201,42 +201,57 @@ impl Panel {
         let en = s.settings["lang"].as_str() == Some("en");
         let on = |text: &str, key: &'static str, note: bool| {
             let name = format!("k.{text}");
-            self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![self.toggle(d[key].as_bool().unwrap_or(false), move |v, on| v["desk"][key] = Value::Bool(on))])
+            self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![self.toggle(d[key].as_bool().unwrap_or(false), move |v, on| set(v, &["desk", key], Value::Bool(on)))])
         };
         let choice = |text: &str, key: &'static str, prefix: &str, options: &[&str], note: bool| {
             let name = format!("k.{text}");
             let options = options.iter().map(|o| (o.to_string(), s.t(&format!("{prefix}{o}")))).collect();
-            self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![self.seg(options, d[key].as_str().unwrap_or(""), move |v, o| v["desk"][key] = Value::String(o.into()))])
+            self.row(&s.t(&name), &if note { s.t(&format!("{name}.note")) } else { String::new() }, vec![self.seg(options, d[key].as_str().unwrap_or(""), move |v, o| set(v, &["desk", key], Value::String(o.into())))])
         };
         let hour24 = d["hour24"].as_bool().unwrap_or(false);
         let moment = Moment::now(s, hour24);
         let (ink, soft) = (d["color"].as_str().unwrap_or("#ffffff").to_string(), d["accent"].as_str().unwrap_or("#72d9f3").to_string());
-        // The clocks the program draws, for this time and these colors: asked once (artsOf).
+        // The clocks the program draws, for this time and these colors: asked once (artsOf), and
+        // only while they are shown; for another color when it has rested, as drawArts waits.
         let of = format!("{}:{}{ink}{soft}", moment.hh, moment.mm);
-        if *self.arts_asked.borrow() != of {
+        if s.desk_item == "clock" && *self.arts_asked.borrow() != of {
             *self.arts_asked.borrow_mut() = of.clone();
-            let for_time = of.clone();
-            self.ask("clock_samples", serde_json::json!({ "ink": ink, "other": soft, "text": format!("{}:{}", moment.hh, moment.mm) }), move |me, r| {
-                if let Ok(Value::Array(all)) = r {
-                    me.state.borrow_mut().arts = Some((for_time, all.iter().map(|u| u.as_str().unwrap_or("").to_string()).collect()));
-                    me.dirty.set(true);
+            let args = serde_json::json!({ "ink": ink, "other": soft, "text": format!("{}:{}", moment.hh, moment.mm) });
+            let draw = move |me: &Panel| {
+                // Another color was chosen since.
+                if *me.arts_asked.borrow() != of {
+                    return;
                 }
-            });
+                me.ask("clock_samples", args, move |me, r| {
+                    if let Ok(Value::Array(all)) = r {
+                        if *me.arts_asked.borrow() == of {
+                            me.state.borrow_mut().arts = Some((of, all.iter().map(|u| u.as_str().unwrap_or("").to_string()).collect()));
+                            me.dirty.set(true);
+                        }
+                    }
+                });
+            };
+            if s.arts.is_none() {
+                draw(self);
+            } else {
+                self.ask("later", serde_json::json!({ "ms": 300 }), move |me, _| draw(me));
+            }
         }
-        let art_of = |k: &str| s.arts.as_ref().filter(|(o, _)| *o == of).and_then(|(_, all)| ARTS.iter().position(|a| *a == k).and_then(|i| all.get(i))).filter(|u| !u.is_empty()).cloned();
+        // Those before stay until the new ones come.
+        let art_of = |k: &str| s.arts.as_ref().and_then(|(_, all)| ARTS.iter().position(|a| *a == k).and_then(|i| all.get(i))).filter(|u| !u.is_empty()).cloned();
         // Every look as it really is, with the time and the colors of now.
         let gallery = |list: &[&str], key: &'static str| {
             let now = d[key].as_str().unwrap_or("").to_string();
             h("div").class("gallery").class_if("five", key == "dateStyle").children(list.iter().map(|&k| {
                 let html = if key == "dateStyle" { date_html(k, &moment) } else { clock_html(k, &moment, art_of(k).as_deref()) };
                 let zoom = if key == "dateStyle" && k == "stack" { 0.62 } else { fit(k) };
-                let drawn = h("div").class("looks").attr("dir", if en { "ltr" } else { "rtl" }).var("zoom", format!("{zoom}")).var("--ink", ink.clone()).var("--soft", soft.clone()).children(parse_html(&html));
+                let drawn = h("div").class("looks").var("max-width", "100%").attr("dir", if en { "ltr" } else { "rtl" }).var("zoom", format!("{zoom}")).var("--ink", ink.clone()).var("--soft", soft.clone()).children(parse_html(&html));
                 let name = format!("c.{}", if key == "dateStyle" && k == "stack" { "stack2" } else { k });
                 let chosen = now == k;
                 let me = self.clone();
                 let value = k.to_string();
                 h("button").class("look").class_if("on", chosen).attr("aria-pressed", if chosen { "true" } else { "false" })
-                    .on_click(move || me.change(|v| v["desk"][key] = Value::String(value.clone())))
+                    .on_click(move || me.change(|v| set(v, &["desk", key], Value::String(value.clone()))))
                     .child(h("div").class("pic").attr("aria-hidden", "true").child(drawn))
                     .child(h("span").text(s.t(&name)))
             }))
@@ -250,13 +265,14 @@ impl Panel {
             all.sort_unstable();
             let options = all.into_iter().map(|m| (m.to_string(), if m < 60 || m % 60 != 0 { minutes(en, m) } else { hours(en, m / 60) })).collect();
             let _ = name;
-            self.select(options, &now.to_string(), move |v, m| v["desk"][key] = Value::from(m.parse::<i64>().unwrap_or(60)))
+            self.select(options, &now.to_string(), move |v, m| set(v, &["desk", key], Value::from(m.parse::<i64>().unwrap_or(60))))
         };
         // One or more voices for the morning or the evening; one always stays.
         let voices = |key: &'static str| -> Vec<El> {
             let evening = key == "adhkarEvening";
             let mut list: Vec<Vec<String>> = s.words.list("VOICES").iter().filter(|v| !evening || v.get(3).map(String::as_str) != Some("true")).cloned().collect();
             let at = if en { 2 } else { 1 };
+            list.retain(|v| v.len() > at);
             list.sort_by(|a, b| calendar::compare(en, &a[at], &b[at]));
             let name = s.t(if evening { "k.vevening" } else { "k.vmorning" });
             let chosen: Vec<String> = d[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
@@ -274,7 +290,7 @@ impl Panel {
                         } else {
                             now.push(Value::String(voice.clone()));
                         }
-                        s["desk"][key] = Value::Array(now);
+                        set(s, &["desk", key], Value::Array(now));
                     })
                 })
             });
@@ -290,7 +306,7 @@ impl Panel {
                 vec![
                     self.group(s, "k.style"),
                     gallery(&list, "clockStyle"),
-                    self.row(&s.t("k.hours"), "", vec![self.seg(vec![("12".into(), s.t("h.12")), ("24".into(), s.t("h.24"))], if hour24 { "24" } else { "12" }, |v, h| v["desk"]["hour24"] = Value::Bool(h == "24"))]),
+                    self.row(&s.t("k.hours"), "", vec![self.seg(vec![("12".into(), s.t("h.12")), ("24".into(), s.t("h.24"))], if hour24 { "24" } else { "12" }, |v, h| set(v, &["desk", "hour24"], Value::Bool(h == "24")))]),
                 ]
             }
             "date" => vec![self.group(s, "k.style"), gallery(&DATES, "dateStyle"), choice("kind", "dateKind", "kind.", &["both", "hijri", "greg"], false)],
@@ -305,7 +321,7 @@ impl Panel {
             "hadith" => {
                 let modes = ["random", "daily"].iter().map(|m| (m.to_string(), s.t(&format!("hm.{m}")))).collect();
                 vec![
-                    self.row(&s.t("k.hmode"), &s.t("k.hsource"), vec![self.seg(modes, d["hadithMode"].as_str().unwrap_or("random"), |v, m| v["desk"]["hadithMode"] = Value::String(m.into()))]),
+                    self.row(&s.t("k.hmode"), &s.t("k.hsource"), vec![self.seg(modes, d["hadithMode"].as_str().unwrap_or("random"), |v, m| set(v, &["desk", "hadithMode"], Value::String(m.into())))]),
                     self.row(&s.t("k.hevery"), "", vec![often("hadithEvery", "k.hevery")]).hidden_if(d["hadithMode"].as_str() == Some("daily")),
                     choice("hbuttons", "verseButtons", "b.", &["soft", "always", "none"], true),
                     on("htranslation", "translation", true),
@@ -330,16 +346,17 @@ impl Panel {
                     on("short", "verseShort", false)
                 };
                 let at = if en { 3 } else { 2 };
-                let mut reciters: Vec<Vec<String>> = s.words.list("RECITERS").to_vec();
+                let mut reciters: Vec<Vec<String>> = s.words.list("RECITERS").iter().filter(|r| r.len() > at).cloned().collect();
                 reciters.sort_by(|a, b| calendar::compare(en, &a[at], &b[at]));
                 let reciters = reciters.into_iter().map(|r| (r[0].clone(), r[at].clone())).collect();
                 vec![
-                    self.row(&s.t("k.mode"), "", vec![self.seg(modes, mode, |v, m| v["desk"]["verseMode"] = Value::String(m.into()))]),
+                    self.row(&s.t("k.mode"), "", vec![self.seg(modes, mode, |v, m| set(v, &["desk", "verseMode"], Value::String(m.into())))]),
                     self.row(&s.t("k.every"), "", vec![often("verseEvery", "k.every")]).hidden_if(mode == "daily"),
                     khatma,
                     choice("font", "verseFont", "f.", &["amiri", "scheherazade", "naskh"], false),
-                    self.row(&s.t("k.reciter"), "", vec![self.select(reciters, d["reciter"].as_str().unwrap_or(""), |v, r| v["desk"]["reciter"] = Value::String(r.into()))]),
+                    self.row(&s.t("k.reciter"), "", vec![self.select(reciters, d["reciter"].as_str().unwrap_or(""), |v, r| set(v, &["desk", "reciter"], Value::String(r.into())))]),
                     on("continuous", "continuous", true),
+                    on("joined", "joined", true).hidden_if(!d["continuous"].as_bool().unwrap_or(false)),
                     choice("buttons", "verseButtons", "b.", &["soft", "always", "none"], false),
                     on("info", "verseInfo", false),
                     on("translation", "translation", false),
@@ -352,7 +369,7 @@ impl Panel {
             let name = format!("k.{k}");
             let now = i[k].as_f64().unwrap_or(0.0);
             let key = item.to_string();
-            self.row(&s.t(&name), &s.t(&format!("{name}.note")), vec![self.number(min, max, if turned { 100.0 - now } else { now }, move |v, n| v["desk"][&key][k] = whole(if turned { 100.0 - n } else { n }))])
+            self.row(&s.t(&name), &s.t(&format!("{name}.note")), vec![self.number(min, max, if turned { 100.0 - now } else { now }, move |v, n| set(v, &["desk", &key, k], whole(if turned { 100.0 - n } else { n })))])
         };
         let mut part = own;
         part.push(self.group(s, "k.size"));
@@ -367,7 +384,7 @@ impl Panel {
             let enabled = d[k]["on"].as_bool().unwrap_or(false);
             // Its switch turns it on or off and shows it too.
             let switch = h("label").class("switch").child(h("input").attr("type", "checkbox").checked(enabled).on_change(move |on| {
-                me2.change(|v| v["desk"][k]["on"] = Value::Bool(on));
+                me2.change(|v| set(v, &["desk", k, "on"], Value::Bool(on)));
                 me2.pick_desk(k);
             })).child(h("i"));
             h("div").class("cell").class("pick").class_if("chosen", k == item).class_if("enabled", enabled).attr("data-item", k).on_click(move || me.pick_desk(k))
@@ -388,16 +405,16 @@ impl Panel {
         page.child(self.head(s, "desk", Some(&["desk"])))
             .child(self.master(s, "desk", "desk", "desk", &s.t("desk"), ""))
             .child(self.rows(s, "desk", vec![
-                self.row(&s.t("k.on"), &sizes, vec![self.seg(where_, is, |v, m| v["desk"]["monitor"] = Value::String(m.into()))]),
+                self.row(&s.t("k.on"), &sizes, vec![self.seg(where_, is, |v, m| set(v, &["desk", "monitor"], Value::String(m.into())))]),
                 self.row(&s.t("k.arrange"), &s.t("k.arrange.note"), vec![
-                    h("button").class("ghost").text(s.t("k.arrange.reset")).on_click(move || me.change(|v| v["desk"]["places"] = serde_json::json!({}))),
+                    h("button").class("ghost").text(s.t("k.arrange.reset")).on_click(move || me.change(|v| set(v, &["desk", "places"], serde_json::json!({})))),
                     { let me = self.clone(); h("button").class("ghost").text(s.t("k.arrange.do")).on_click(move || (me.act)("desk_arrange", serde_json::json!({ "on": true }))) },
                 ]),
-                self.row(&s.t("k.color"), "", vec![self.color(&ink, |v, c| v["desk"]["color"] = Value::String(c.into()))]),
-                self.row(&s.t("k.accent"), &s.t("k.accent.note"), vec![self.color(&soft, |v, c| v["desk"]["accent"] = Value::String(c.into()))]),
+                self.row(&s.t("k.color"), "", vec![self.color(&ink, |v, c| set(v, &["desk", "color"], Value::String(c.into())))]),
+                self.row(&s.t("k.accent"), &s.t("k.accent.note"), vec![self.color(&soft, |v, c| set(v, &["desk", "accent"], Value::String(c.into())))]),
                 self.row(&s.t("k.tint"), &s.t("k.tint.note"), vec![
-                    { let me = self.clone(); h("button").class("ghost").text(s.t("k.tint.auto")).on_click(move || me.change(|v| v["desk"]["tint"] = Value::String(String::new()))) },
-                    self.color(if tint.is_empty() { "#000000" } else { &tint }, |v, c| v["desk"]["tint"] = Value::String(c.into())),
+                    { let me = self.clone(); h("button").class("ghost").text(s.t("k.tint.auto")).on_click(move || me.change(|v| set(v, &["desk", "tint"], Value::String(String::new())))) },
+                    self.color(if tint.is_empty() { "#000000" } else { &tint }, |v, c| set(v, &["desk", "tint"], Value::String(c.into()))),
                 ]),
                 cards,
             ]))
@@ -418,15 +435,15 @@ impl Panel {
             self.group(s, "k.reckon"),
             self.foot_note(s.t("k.reckon.note")),
             self.city(s),
-            self.row(&s.t("k.method"), &s.t("k.method.note"), vec![self.select(ways, d["prayerMethod"].as_str().unwrap_or("auto"), |v, m| v["desk"]["prayerMethod"] = Value::String(m.into()))]),
-            self.row(&s.t("k.source"), &s.t("k.source.note"), vec![self.seg(sources, d["prayerSource"].as_str().unwrap_or("online"), |v, o| v["desk"]["prayerSource"] = Value::String(o.into()))]),
-            self.row(&s.t("k.notify"), &s.t("k.notify.note"), vec![self.toggle(d["prayerNotify"].as_bool().unwrap_or(false), |v, on| v["desk"]["prayerNotify"] = Value::Bool(on))]),
+            self.row(&s.t("k.method"), &s.t("k.method.note"), vec![self.select(ways, d["prayerMethod"].as_str().unwrap_or("auto"), |v, m| set(v, &["desk", "prayerMethod"], Value::String(m.into())))]),
+            self.row(&s.t("k.source"), &s.t("k.source.note"), vec![self.seg(sources, d["prayerSource"].as_str().unwrap_or("online"), |v, o| set(v, &["desk", "prayerSource"], Value::String(o.into())))]),
+            self.row(&s.t("k.notify"), &s.t("k.notify.note"), vec![self.toggle(d["prayerNotify"].as_bool().unwrap_or(false), |v, on| set(v, &["desk", "prayerNotify"], Value::Bool(on)))]),
             self.group(s, "k.tune"),
             self.foot_note(s.t("k.tune.note")),
         ];
         for k in ["fajr", "dhuhr", "asr", "maghrib", "isha"] {
             let name = prayer_name(s, en, k);
-            out.push(self.row(&name, "", vec![self.number(-30.0, 30.0, d["prayerTune"][k].as_f64().unwrap_or(0.0), move |v, n| v["desk"]["prayerTune"][k] = whole(n))]));
+            out.push(self.row(&name, "", vec![self.number(-30.0, 30.0, d["prayerTune"][k].as_f64().unwrap_or(0.0), move |v, n| set(v, &["desk", "prayerTune", k], whole(n)))]));
         }
         out
     }
@@ -440,8 +457,9 @@ impl Panel {
         let typing = s.city.as_ref();
         let (me, typed, left) = (self.clone(), self.clone(), self.clone());
         // All of it chosen when it is pressed, as input.select() on focus; what is typed is looked for.
-        let input = h("input").class("text").attr("placeholder", s.t("k.city.type")).attr("aria-label", s.t("k.city")).attr("spellcheck", "false").attr("autocomplete", "off").attr("data-select-all", "")
-            .child(h("div").attr("pseudo", "-internal-inner-editor").text(typing.map_or(name, |c| c.query.clone())))
+        // A box of its own, not one on a line of words, whose baseline would move it part of a pixel.
+        let input = h("input").class("text").var("display", "flex").attr("placeholder", s.t("k.city.type")).attr("aria-label", s.t("k.city")).attr("spellcheck", "false").attr("autocomplete", "off").attr("data-select-all", "")
+            .child(editor(typing.map_or(&name, |c| &c.query), &s.t("k.city.type")))
             .on_edit(move |q| typed.city_search(q))
             .on_blur(move || {
                 left.state.borrow_mut().city = None;
@@ -477,7 +495,7 @@ impl Panel {
             let s = self.state.borrow();
             let en = s.settings["lang"].as_str() == Some("en");
             let at = |n: &str| fold(n).find(&f).map(|b| fold(n)[..b].chars().count());
-            let mut found: Vec<(usize, &Vec<String>)> = s.words.list("CITIES").iter().filter_map(|c| [c.get(1), c.get(2)].into_iter().flatten().filter_map(|n| at(n)).min().map(|i| (i, c))).collect();
+            let mut found: Vec<(usize, &Vec<String>)> = s.words.list("CITIES").iter().filter(|c| c.len() > 6).filter_map(|c| [c.get(1), c.get(2)].into_iter().flatten().filter_map(|n| at(n)).min().map(|i| (i, c))).collect();
             found.sort_by_key(|x| x.0);
             found.into_iter().take(5).map(|(_, c)| (c[if en { 2 } else { 1 }].clone(), c[if en { 1 } else { 2 }].clone(), city_place(c))).collect()
         };
@@ -558,7 +576,7 @@ impl Panel {
                 c.note = offline;
             }
         }
-        c.at = c.at.min(c.items.len().saturating_sub(1));
+        c.at = 0;
         drop(s);
         self.dirty.set(true);
         false
@@ -597,7 +615,7 @@ impl Panel {
     /// A town chosen: the program's place from now on; the field is left.
     fn city_take(&self, place: Value) {
         self.state.borrow_mut().city = None;
-        self.change(|v| v["desk"]["place"] = place);
+        self.change(|v| set(v, &["desk", "place"], place));
         crate::dom::blur_soon();
     }
 
@@ -655,7 +673,11 @@ impl Panel {
             }
         }
         self.dirty.set(true);
-        (self.act)("desk_keep", serde_json::json!({ "patch": patch }));
+        self.ask("desk_keep", serde_json::json!({ "patch": patch }), |me, r| {
+            if let Err(e) = r {
+                me.fail(&e);
+            }
+        });
     }
 
     /// The Quran, read from desk/quran.js the first time it is needed.
@@ -676,7 +698,6 @@ impl Panel {
     }
 }
 
-/// A first guess from the computer's time zone, before anything is chosen.
 /// The suras, each with its Arabic and English names and how many verses it has; the
 /// verses of the whole Quran in order.
 pub struct Quran {
@@ -738,8 +759,136 @@ fn city_place(c: &[String]) -> Value {
     serde_json::json!({ "key": c[0], "ar": c[1], "en": c[2], "lat": c[3].parse::<f64>().ok(), "lng": c[4].parse::<f64>().ok(), "tz": c[5], "method": c[6] })
 }
 
+/// A first guess from the computer's time zone, before anything is chosen.
 fn guess(s: &State) -> Option<Value> {
     let zone = calendar::own_zone();
-    let c = s.words.list("CITIES").iter().find(|c| c.get(5) == Some(&zone))?.clone();
-    Some(serde_json::json!({ "key": c[0], "ar": c[1], "en": c[2], "lat": c[3].parse::<f64>().ok(), "lng": c[4].parse::<f64>().ok(), "tz": c[5], "method": c[6] }))
+    s.words.list("CITIES").iter().find(|c| c.len() > 6 && c[5] == zone).map(|c| city_place(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dom::Event;
+    use serde_json::json;
+
+    fn page_file(f: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui").join(f)).unwrap()
+    }
+
+    thread_local! {
+        /// The page's words, read once.
+        static WORDS: std::rc::Rc<crate::words::Words> = {
+            let js = ["app.js", "panel-desk.js", "panel-dock.js", "panel-control.js", "desk/looks.js", "desk/prayer.js"].map(page_file);
+            std::rc::Rc::new(crate::words::Words::from_js(&js.each_ref().map(String::as_str)))
+        };
+    }
+
+    /// The panel with the page's words, on one of its pages.
+    fn panel(settings: Value, page: &str) -> Panel {
+        let p = Panel::new(settings, String::new());
+        p.state.borrow_mut().words = WORDS.with(Clone::clone);
+        p.state.borrow_mut().page = page.into();
+        p
+    }
+
+    fn draw(p: &Panel) -> El {
+        let s = p.state.borrow();
+        match s.page.as_str() {
+            "desk" => p.desk(h("section"), &s),
+            "dock" => p.dock(h("section"), &s),
+            _ => p.control(h("section"), &s),
+        }
+    }
+
+    fn all<'a>(e: &'a El, out: &mut Vec<&'a El>) {
+        out.push(e);
+        e.kids.iter().for_each(|k| all(k, out));
+    }
+
+    /// The row whose name is this.
+    fn row<'a>(page: &'a El, name: &str) -> Option<&'a El> {
+        let mut every = Vec::new();
+        all(page, &mut every);
+        every.into_iter().find(|e| {
+            let mut under = Vec::new();
+            all(e, &mut under);
+            e.classes.iter().any(|c| c == "row") && under.iter().any(|u| u.text.as_deref() == Some(name))
+        })
+    }
+
+    #[test]
+    fn joined_is_offered_while_reciting_goes_on() {
+        for continuous in [true, false] {
+            let p = panel(json!({"lang": "en", "desk": {"on": true, "verse": true, "continuous": continuous, "joined": false}}), "desk");
+            p.state.borrow_mut().desk_item = "verse".into();
+            let name = p.state.borrow().t("k.joined");
+            assert_ne!(name, "k.joined");
+            let page = draw(&p);
+            let row = row(&page, &name).expect("its row");
+            assert_eq!(row.attrs.iter().any(|a| a.0 == "hidden"), !continuous);
+            let mut under = Vec::new();
+            all(row, &mut under);
+            let press = under.iter().find_map(|e| e.on_change.clone()).expect("its switch");
+            press(&Event::Change(true));
+            assert_eq!(p.state.borrow().settings["desk"]["joined"], true);
+        }
+    }
+
+    #[test]
+    fn every_way_of_reckoning_is_offered() {
+        let p = panel(Value::Null, "desk");
+        assert_eq!(p.state.borrow().words.list("METHODS").len(), 13);
+    }
+
+    #[test]
+    fn set_makes_the_way_there() {
+        for odd in [Value::Null, json!(3), json!([1]), json!({"desk": null}), json!({"desk": "x"})] {
+            let mut v = odd;
+            set(&mut v, &["desk", "prayerTune", "asr"], json!(2));
+            assert_eq!(v["desk"]["prayerTune"]["asr"], 2);
+        }
+    }
+
+    /// Settings gone wrong are shown, and each thing pressed, without a panic.
+    #[test]
+    fn odd_settings_do_no_harm() {
+        let odd = [Value::Null, json!(1), json!("ع"), json!([]), json!([null, 1, {}]), json!({}), json!(true)];
+        let defaults: Value = serde_json::from_str(&page_file("../defaults.json")).unwrap();
+        for part in ["desk", "dock", "control"] {
+            let mut cases = odd.to_vec();
+            cases.extend(odd.iter().map(|o| json!({ part: o })));
+            for key in defaults[part].as_object().unwrap().keys() {
+                cases.extend(odd.iter().map(|o| {
+                    let mut v = defaults.clone();
+                    v[part]["on"] = json!(true);
+                    v[part][key] = o.clone();
+                    v
+                }));
+            }
+            for case in cases {
+                for item in ITEMS {
+                    let p = panel(case.clone(), part);
+                    p.state.borrow_mut().desk_item = item.into();
+                    p.state.borrow_mut().dock_item = 0;
+                    let page = draw(&p);
+                    let mut every = Vec::new();
+                    // Without what is above, the same on every page (controls.rs).
+                    let above = |k: &El| k.classes.iter().any(|c| c == "page-head" || c == "master");
+                    page.kids.iter().filter(|k| !above(k)).for_each(|k| all(k, &mut every));
+                    for e in every {
+                        let events = [(&e.on_click, Event::Click), (&e.on_change, Event::Change(true)), (&e.on_change, Event::Pick("x".into())), (&e.on_input, Event::Input(3.0)), (&e.on_edit, Event::Edit("a".into())), (&e.on_commit, Event::Commit("a".into()))];
+                        for (does, event) in events {
+                            if let Some(does) = does {
+                                does(&event);
+                            }
+                        }
+                    }
+                    draw(&p);
+                    if part != "desk" {
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }

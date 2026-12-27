@@ -54,6 +54,8 @@ enum Leaf {
 }
 
 struct Builder<'a> {
+    /// The boxes that scroll and have a bar.
+    bars: Vec<usize>,
     tree: &'a Tree,
     fonts: &'a Fonts,
     scale: f32,
@@ -74,7 +76,24 @@ struct Builder<'a> {
 /// Lays the tree out in a viewport of `width` by `height` pixels of the screen.
 /// `scale` is how many of those a pixel of the sheet is.
 pub fn layout(tree: &Tree, fonts: &Fonts, scale: f32, width: f32, height: f32, pictures: &dyn Fn(&Node) -> Option<(f32, f32)>) -> Boxes {
-    let mut b = Builder { tree, fonts, scale, taffy: TaffyTree::new(), nodes: HashMap::new(), pictures, escaped: Vec::new(), moved: HashMap::new(), atoms: HashMap::new() };
+    let all = |bars: &[usize]| whole(tree, fonts, scale, width, height, pictures, bars);
+    let out = all(&[]);
+    match overflowing(tree, &out) {
+        bars if bars.is_empty() => out,
+        bars => all(&bars),
+    }
+}
+
+/// How wide the bar of a box that scrolls is, in the page's pixels.
+pub const BAR: f32 = 10.0;
+
+/// The boxes that have a bar, for they hold more than they show: it takes some of their room.
+fn overflowing(tree: &Tree, boxes: &Boxes) -> Vec<usize> {
+    boxes.items.iter().filter(|i| !i.anonymous && tree.nodes[i.node].style.bar.is_some() && tree.nodes[i.node].style.overflow.1.scrolls() && i.exact.top + i.content.1 > i.exact.bottom + 0.5).map(|i| i.node).collect()
+}
+
+fn whole(tree: &Tree, fonts: &Fonts, scale: f32, width: f32, height: f32, pictures: &dyn Fn(&Node) -> Option<(f32, f32)>, bars: &[usize]) -> Boxes {
+    let mut b = Builder { bars: bars.to_vec(), tree, fonts, scale, taffy: TaffyTree::new(), nodes: HashMap::new(), pictures, escaped: Vec::new(), moved: HashMap::new(), atoms: HashMap::new() };
     let root = b.build(0).expect("the root is shown");
     let _ = b.taffy.set_style(root, Style2 { size: Size { width: length(width), height: length(height) }, ..b.taffy.style(root).cloned().unwrap_or_default() });
     compute(&mut b, root, width, height);
@@ -87,8 +106,16 @@ pub fn layout(tree: &Tree, fonts: &Fonts, scale: f32, width: f32, height: f32, p
 /// Lays out again only what is in element `n`, whose border box stays as it
 /// was, `width` by `height` with its corner at `(x, y)`: its items as
 /// `layout` makes them, in the same order. None when it is not shown.
-pub fn layout_part(tree: &Tree, fonts: &Fonts, scale: f32, n: usize, (x, y, width, height): (f32, f32, f32, f32), pictures: &dyn Fn(&Node) -> Option<(f32, f32)>) -> Option<Boxes> {
-    let mut b = Builder { tree, fonts, scale, taffy: TaffyTree::new(), nodes: HashMap::new(), pictures, escaped: Vec::new(), moved: HashMap::new(), atoms: HashMap::new() };
+pub fn layout_part(tree: &Tree, fonts: &Fonts, scale: f32, n: usize, place: (f32, f32, f32, f32), pictures: &dyn Fn(&Node) -> Option<(f32, f32)>) -> Option<Boxes> {
+    let out = part(tree, fonts, scale, n, place, pictures, &[])?;
+    match overflowing(tree, &out) {
+        bars if bars.is_empty() => Some(out),
+        bars => part(tree, fonts, scale, n, place, pictures, &bars),
+    }
+}
+
+fn part(tree: &Tree, fonts: &Fonts, scale: f32, n: usize, (x, y, width, height): (f32, f32, f32, f32), pictures: &dyn Fn(&Node) -> Option<(f32, f32)>, bars: &[usize]) -> Option<Boxes> {
+    let mut b = Builder { bars: bars.to_vec(), tree, fonts, scale, taffy: TaffyTree::new(), nodes: HashMap::new(), pictures, escaped: Vec::new(), moved: HashMap::new(), atoms: HashMap::new() };
     let root = b.build(n)?;
     let zero = LengthPercentageAuto::length(0.0);
     let style = Style2 {
@@ -272,6 +299,10 @@ impl Builder<'_> {
         }
         // Inside a <select>, the browser keeps room of its own around the word, in
         // whole pixels cut down: 4 at the start; at the end 1 and the arrow's 15.
+        if self.bars.contains(&n) {
+            let end = LengthPercentage::length(self.px(s.padding[if s.rtl { 3 } else { 1 }], em) + (BAR * self.scale).round());
+            if s.rtl { t.padding.left = end } else { t.padding.right = end }
+        }
         if self.tree.nodes[n].el.get("pseudo") == Some("-internal-menulist-text") {
             let (start, end) = (LengthPercentage::length((4.0 * self.scale).trunc()), LengthPercentage::length((16.0 * self.scale).trunc()));
             (t.padding.left, t.padding.right) = if s.rtl { (end, start) } else { (start, end) };
@@ -369,6 +400,17 @@ impl Builder<'_> {
                     children.push(id);
                 }
             }
+        }
+        // A select is as wide as the widest of its options, in whole pixels, whichever is chosen.
+        if self.tree.nodes[n].el.get("pseudo") == Some("-internal-menulist-text") {
+            let tree = self.tree;
+            let options = tree.nodes[n].parent.into_iter().flat_map(|p| tree.nodes[p].kids.iter()).filter(|&&k| tree.nodes[k].el.tag == "option");
+            let words = options.flat_map(|&o| tree.nodes[o].kids.iter()).filter_map(|&t| tree.nodes[t].el.text.as_deref());
+            let bs = self.style(n);
+            let wide = words.map(|w| self.fonts.widths(self.fonts.paragraph(bs, &[Piece::Words(w, bs, None)], true, self.scale)).1.ceil()).fold(0.0, f32::max);
+            let id = self.taffy.new_leaf(Style2 { size: Size { width: length(wide), height: length(0.0) }, ..Default::default() }).ok()?;
+            self.nodes.insert(id, (n, true));
+            children.push(id);
         }
         let id = self.taffy.new_with_children(style, &children).ok()?;
         self.nodes.insert(id, (n, false));
@@ -598,8 +640,21 @@ fn collect(b: &Builder, id: NodeId, x: f32, y: f32, out: &mut Boxes) -> usize {
     // Offsets down the page are in 64ths too, as the browser keeps them: what
     // centering halves is cut down. Across, the page runs from the right: not there.
     let at64 = |v: f32| ((v * 64.0 + 1e-3).trunc()) / 64.0;
-    let (ex, ey) = (x + l.location.x, y + at64(l.location.y));
-    let rect = Rect::from_ltrb(ex.round(), ey.round(), (ex + l.size.width).round(), (ey + l.size.height).round());
+    // From the right it is the room at its right that is cut down.
+    let holder = b.taffy.parent(id);
+    let across = match holder.filter(|p| b.nodes.get(p).is_some_and(|n| b.style(n.0).rtl)).and_then(|p| b.taffy.layout(p).ok()) {
+        Some(p) => p.size.width - at64(p.size.width - l.location.x - l.size.width) - at64(l.size.width),
+        None => at64(l.location.x),
+    };
+    let (ex, ey) = (x + across, y + at64(l.location.y));
+    let mut rect = Rect::from_ltrb(ex.round(), ey.round(), (ex + l.size.width).round(), (ey + l.size.height).round());
+    // As in Chromium, what is thinner than a pixel is not snapped away: it keeps one.
+    if rect.width() == 0.0 && l.size.width > 4.0 / 64.0 {
+        rect.right += 1.0;
+    }
+    if rect.height() == 0.0 && l.size.height > 4.0 / 64.0 {
+        rect.bottom += 1.0;
+    }
     let at = out.items.len();
     out.items.push(Item {
         node,
@@ -620,12 +675,20 @@ fn collect(b: &Builder, id: NodeId, x: f32, y: f32, out: &mut Boxes) -> usize {
         let mut room_items = Vec::new();
         let places = b.fonts.with(*key, width, |p| p.get_rects_for_placeholders()).unwrap_or_default();
         let shift = b.fonts.shift(*key, width);
-        // The words are set where the browser sets them, and the rooms between them with them.
-        let drop = b.fonts.drop(*key);
+        // The rooms among the words stand on the line where the browser has it, not where
+        // Skia rounds the words to: from Skia's baseline of their line to the browser's.
+        let own = b.fonts.lines(*key);
+        let bases: Vec<f32> = b.fonts.with(*key, width, |p| p.get_line_metrics().iter().map(|m| m.baseline as f32).collect()).unwrap_or_default();
+        let ends: Vec<f32> = b.fonts.with(*key, width, |p| p.get_line_metrics().iter().scan(0.0f32, |y, m| { *y += m.height as f32; Some(*y) }).collect()).unwrap_or_default();
+        let drop_at = |middle: f32| {
+            let i = ends.iter().position(|e| middle < *e).unwrap_or(ends.len().saturating_sub(1));
+            bases.get(i).map_or(b.fonts.drop(*key), |base| i as f32 * own.height + own.baseline + own.raise - base)
+        };
         for (i, &k) in rooms.iter().enumerate() {
             let s = &b.tree.nodes[k].style;
             let em = s.font_size;
             let place = places.get(i).map(|r| r.rect).unwrap_or(Rect::new_empty());
+            let drop = drop_at(place.center_y());
             let (mt, ml) = (b.px(s.margin[0], em), b.px(s.margin[3], em));
             let (mr, mb) = (b.px(s.margin[1], em), b.px(s.margin[2], em));
             let exact = Rect::from_ltrb(ex + shift + place.left + ml, ey + drop + place.top + mt, ex + shift + place.right - mr, ey + drop + place.bottom - mb);

@@ -824,19 +824,12 @@ impl Mind {
     fn prayer_sound(&mut self) {
         let (kind, loud) = (self.word("prayer", "sound").to_owned(), self.num("prayer", "volume") as u32);
         self.sound = None;
-        let reads: Box<dyn Fn(u64) -> Option<(Vec<u8>, u64)> + Send + Sync> = match kind.as_str() {
-            "none" => return,
-            "falah" => Box::new(|from| crate::recording::falah(Some(&format!("bytes={from}-"))).map(|(b, _, size)| (b, size))),
-            "file" => {
-                let file = std::path::PathBuf::from(self.word("prayer", "file"));
-                Box::new(move |from| crate::recording::own(&file, Some(&format!("bytes={from}-"))).map(|(b, _, size)| (b, size)))
-            }
-            _ => return self.chime(&kind, loud),
-        };
+        if kind == "none" {
+            return;
+        }
+        let Some(what) = recorded(&kind, self.word("prayer", "file")) else { return self.chime(&kind, loud) };
         self.sounds += 1;
         let (id, shared) = (self.sounds, self.shared.clone());
-        // Without a name it always begins at its beginning.
-        let what = voice::What::Long(String::new(), reads);
         self.sound = Some((id, voice::play(what, Arc::new(AtomicU32::new(loud)), move |heard| match heard {
             voice::Heard::Over => shared.news(News::Quiet(id, true)),
             voice::Heard::Failed => shared.news(News::Quiet(id, false)),
@@ -1674,6 +1667,25 @@ const DHIKR: [(&str, &[&str]); 3] = [
 fn sometime((least, most): (f64, f64)) -> f64 {
     use std::hash::BuildHasher;
     least + (most - least) * (std::hash::RandomState::new().hash_one(0) as f64 / u64::MAX as f64)
+}
+
+/// One of the prayers' sounds that is a recording: the program's, or the person's own file.
+fn recorded(kind: &str, file: &str) -> Option<voice::What> {
+    let reads: Box<dyn Fn(u64) -> Option<(Vec<u8>, u64)> + Send + Sync> = match kind {
+        "falah" => Box::new(|from| crate::recording::falah(Some(&format!("bytes={from}-"))).map(|(b, _, size)| (b, size))),
+        "file" => {
+            let file = std::path::PathBuf::from(file);
+            Box::new(move |from| crate::recording::own(&file, Some(&format!("bytes={from}-"))).map(|(b, _, size)| (b, size)))
+        }
+        _ => return None,
+    };
+    // Without a name it always begins at its beginning.
+    Some(voice::What::Long(String::new(), reads))
+}
+
+/// A sound of Notchi to be tried in the settings, and whether it is a recording.
+pub fn sound(kind: &str, file: &str) -> Option<(voice::What, bool)> {
+    recorded(kind, file).map(|what| (what, true)).or_else(|| Some((voice::What::Samples(notes(kind)?), false)))
 }
 
 /// The same few notes as in ui/control/ring.js, as samples.

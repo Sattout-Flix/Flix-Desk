@@ -8,9 +8,9 @@ use serde_json::Value;
 use std::rc::Rc;
 
 const PIPETTE: &str = r#"<svg viewBox="0 0 20 20"><path d="M14 4a2.3 2.3 0 0 1 3.2 3.2L14.8 9.6 11.6 6.4ZM10.3 5.2 16 10.9M12.3 7.3 4.5 15.1V17.5H6.9L14.7 9.7"/></svg>"#;
-/// The card's size as the sheet makes it, for its place: place() reads offsetWidth and offsetHeight.
+/// The card's size as the sheet makes it, for its place: place() reads offsetWidth and offsetHeight, whole numbers.
 const WIDE: f32 = 266.0;
-const TALL: f32 = 294.6875;
+const TALL: f32 = 295.0;
 
 pub struct Picker {
     /// The button that opened it: its place among the color buttons as the page is built.
@@ -74,10 +74,15 @@ fn part(n: f32) -> f64 {
 impl Panel {
     /// A color shown, as a button: pressed, the card opens beside it, or shuts if it is its own.
     pub(crate) fn color(&self, now: &str, set: impl Fn(&mut Value, &str) + 'static) -> El {
+        self.opens_picker(h("button").class("color").attr("aria-haspopup", "dialog").var("--c", now.to_string()).child(h("i")), now.to_string(), set)
+    }
+
+    /// A button that opens the card beside it, with the color it is for as it is now.
+    pub(crate) fn opens_picker(&self, button: El, hex: String, set: impl Fn(&mut Value, &str) + 'static) -> El {
         let from = self.colors.get();
         self.colors.set(from + 1);
-        let (me, hex, set): (Panel, String, Rc<dyn Fn(&mut Value, &str)>) = (self.clone(), now.to_string(), Rc::new(set));
-        h("button").class("color").attr("aria-haspopup", "dialog").var("--c", now.to_string()).child(h("i")).on_click(move || me.pick_color(from, &hex, set.clone()))
+        let (me, set): (Panel, Rc<dyn Fn(&mut Value, &str)>) = (self.clone(), Rc::new(set));
+        button.on_click(move || me.pick_color(from, &hex, set.clone()))
     }
 
     fn pick_color(&self, from: usize, hex: &str, set: Rc<dyn Fn(&mut Value, &str)>) {
@@ -111,7 +116,12 @@ impl Panel {
     }
 
     /// The arrows on the field or the hues move the knob a step, ten with Shift, as picker.js does.
+    /// Escape and Enter shut the card.
     fn picker_key(&self, code: u32, by: impl FnOnce(&mut [f64; 3], (f64, f64))) -> bool {
+        if matches!(code, 0x1B | 0x0D) {
+            self.close_picker();
+            return true;
+        }
         let step = match code {
             0x25 => (-1.0, 0.0),
             0x27 => (1.0, 0.0),
@@ -210,10 +220,14 @@ impl Panel {
                 Some((k, typed)) if *k == i => typed.clone(),
                 _ => value,
             };
-            let (me, left) = (self.clone(), self.clone());
+            let (me, left, keys) = (self.clone(), self.clone(), self.clone());
             let input = h("input").attr("aria-label", name).attr("maxlength", if i > 0 { "3" } else { "7" }).attr("spellcheck", "false").attr("inputmode", if i > 0 { "numeric" } else { "text" }).attr("data-select-all", "")
                 .child(h("div").attr("pseudo", "-internal-inner-editor").text(value))
                 .on_edit(move |typed| me.picker_typed(i, typed))
+                .on_key(move |code| matches!(code, 0x1B | 0x0D) && {
+                    keys.close_picker();
+                    true
+                })
                 .on_blur(move || {
                     if let Some(p) = &mut left.state.borrow_mut().picker {
                         p.typing = None;

@@ -15,6 +15,8 @@ pub struct Fonts {
     pub collection: FontCollection,
     /// Paragraphs already shaped, by what they hold, with the lines the browser would give them.
     cache: RefCell<HashMap<u64, (Paragraph, Lines, Laid)>>,
+    /// What paragraphs that are cut with … are made of, to make them again shorter.
+    whole: RefCell<HashMap<u64, Whole>>,
     /// The families that the page brings itself.
     own: Vec<String>,
 }
@@ -30,6 +32,64 @@ struct Laid {
     cut: bool,
     /// Its words may be broken within (overflow-wrap: anywhere), as Skia breaks them.
     anywhere: bool,
+    /// How wide it must be so that no word is broken: asked of Skia while nothing is broken,
+    /// for after it broke a word it tells the width of the pieces. NAN until it is known.
+    least: f32,
+}
+
+/// The style and the words, in their styles, of a line that is cut with … where it does not fit.
+struct Whole {
+    style: ParagraphStyle,
+    words: Vec<(TextStyle, String)>,
+}
+
+impl Whole {
+    /// All of it, for when it fits.
+    fn all(&self, fonts: &FontCollection) -> Paragraph {
+        let mut b = ParagraphBuilder::new(&self.style, fonts);
+        for (style, words) in &self.words {
+            b.push_style(style);
+            b.add_text(words);
+            b.pop();
+        }
+        b.build()
+    }
+
+    /// The first `n` letters and `…`; the last of them as it is written before the next.
+    fn cut(&self, n: usize, fonts: &FontCollection) -> Paragraph {
+        // What is cut begins where its box does, however it is aligned when it fits.
+        let mut start = self.style.clone();
+        start.set_text_align(SkAlign::Start);
+        let mut b = ParagraphBuilder::new(&start, fonts);
+        let mut left = n;
+        for (i, (style, words)) in self.words.iter().enumerate() {
+            let all = words.chars().count();
+            let part: String = words.chars().take(left).collect();
+            b.push_style(style);
+            b.add_text(&part);
+            if all > left || i + 1 == self.words.len() {
+                let (last, next) = (part.chars().last(), words.chars().nth(left));
+                let arabic = |c: Option<char>| c.is_some_and(|c| c.is_alphabetic() && ('\u{600}'..='\u{8ff}').contains(&c));
+                b.add_text(if arabic(last) && arabic(next) { "\u{200d}…" } else { "…" });
+                break;
+            }
+            b.pop();
+            left -= all;
+        }
+        b.build()
+    }
+
+    /// The line as the browser cuts it for this width: as many letters as fit with … after them.
+    fn fit(&self, width: f32, fonts: &FontCollection) -> Paragraph {
+        let (mut fits, mut not) = (0, self.words.iter().map(|w| w.1.chars().count()).sum::<usize>());
+        while not - fits > 1 {
+            let n = (fits + not) / 2;
+            let mut p = self.cut(n, fonts);
+            p.layout(f32::INFINITY);
+            if p.max_intrinsic_width() <= width { fits = n } else { not = n }
+        }
+        self.cut(fits, fonts)
+    }
 }
 
 /// A line as Chromium sets it, from the first font of the box: its ascent and its
@@ -76,7 +136,7 @@ impl Fonts {
         collection.set_asset_font_manager(Some(provider.into()));
         collection.set_default_font_manager(mgr, None);
         collection.enable_font_fallback();
-        Fonts { collection, cache: RefCell::new(HashMap::new()), own }
+        Fonts { collection, cache: RefCell::new(HashMap::new()), whole: RefCell::new(HashMap::new()), own }
     }
 
     fn families(&self, style: &Style) -> Vec<String> {
@@ -98,7 +158,9 @@ impl Fonts {
         t.set_font_families(&families);
         t.set_font_size(style.font_size * scale);
         let slant = if style.italic { font_style::Slant::Italic } else { font_style::Slant::Upright };
-        t.set_font_style(FontStyle::new((style.font_weight as i32).into(), font_style::Width::NORMAL, slant));
+        // 900 as 899: the same face is found, but Skia makes a 700 one it falls back to bolder
+        // still where 200 are missing, which the browser does not.
+        t.set_font_style(FontStyle::new((style.font_weight as i32).min(899).into(), font_style::Width::NORMAL, slant));
         match paint {
             Some(p) => {
                 t.set_foreground_paint(p);
@@ -245,9 +307,13 @@ impl Fonts {
             TextAlign::Right => SkAlign::Right,
             TextAlign::Center => SkAlign::Center,
         });
+        // Cut here and not by Skia, which leaves nothing but … of Arabic words.
+        let mut words = (one_line && block.ellipsis && !pieces.iter().any(|p| matches!(p, Piece::Room(..)))).then(Vec::new);
         if one_line && block.ellipsis {
             ps.set_max_lines(1);
-            ps.set_ellipsis("…");
+            if words.is_none() {
+                ps.set_ellipsis("…");
+            }
         }
         // Lines take their height and their baseline from the first font, as in the browser.
         let mut strut = StrutStyle::new();
@@ -276,9 +342,13 @@ impl Fonts {
         for p in pieces {
             match p {
                 Piece::Words(w, s, paint) => {
-                    b.push_style(&self.text_style(s, paint.as_ref().map(|p| &p.0), scale));
-                    b.add_text(if s.nowrap { w.replace(' ', "\u{a0}") } else { w.to_string() });
+                    let (style, w) = (self.text_style(s, paint.as_ref().map(|p| &p.0), scale), if s.nowrap { w.replace(' ', "\u{a0}") } else { w.to_string() });
+                    b.push_style(&style);
+                    b.add_text(&w);
                     b.pop();
+                    if let Some(words) = &mut words {
+                        words.push((style, w));
+                    }
                 }
                 Piece::Room(w, ht, base) => {
                     b.add_placeholder(&PlaceholderStyle::new(*w, *ht, PlaceholderAlignment::Baseline, TextBaseline::Alphabetic, *base));
@@ -286,7 +356,10 @@ impl Fonts {
             }
         }
         let paragraph = b.build();
-        self.cache.borrow_mut().insert(key, (paragraph, lines, Laid { asked: f32::NAN, one_line: one_line && !block.ellipsis, rtl: block.rtl, cut: one_line && block.ellipsis, anywhere: block.break_words }));
+        if let Some(words) = words {
+            self.whole.borrow_mut().insert(key, Whole { style: ps, words });
+        }
+        self.cache.borrow_mut().insert(key, (paragraph, lines, Laid { asked: f32::NAN, one_line: one_line && !block.ellipsis, rtl: block.rtl, cut: one_line && block.ellipsis, anywhere: block.break_words, least: f32::NAN }));
         key
     }
 
@@ -295,13 +368,24 @@ impl Fonts {
         let mut cache = self.cache.borrow_mut();
         let (p, _, laid) = cache.get_mut(&key)?;
         if !((laid.asked - width).abs() <= 0.01) {
+            if !laid.cut && !laid.one_line && !laid.anywhere && laid.least.is_nan() {
+                p.layout(f32::INFINITY);
+                laid.least = p.min_intrinsic_width();
+            }
+            if let Some(whole) = self.whole.borrow().get(&key) {
+                *p = whole.all(&self.collection);
+                p.layout(f32::INFINITY);
+                if p.max_intrinsic_width() > width + 0.01 {
+                    *p = whole.fit(width, &self.collection);
+                }
+            }
             p.layout(width);
             // What may not break overflows its box at the end, as one line: Skia would
             // still break it after a hyphen. A word wider than the box is not broken
             // either, as the browser breaks lines only between words (overflow-wrap:
             // normal): it overflows, where Skia would break it within.
             if width.is_finite() && !laid.cut && (laid.one_line || !laid.anywhere) {
-                let least = if laid.one_line { p.max_intrinsic_width() } else { p.min_intrinsic_width() };
+                let least = if laid.one_line { p.max_intrinsic_width() } else { laid.least };
                 if least > width + 0.01 {
                     p.layout(least + 0.01);
                 }
@@ -351,9 +435,30 @@ impl Fonts {
     /// Paragraphs that were not used for a while go: the cache stays small.
     pub fn keep_only(&self, used: &std::collections::HashSet<u64>) {
         self.cache.borrow_mut().retain(|k, _| used.contains(k));
+        self.whole.borrow_mut().retain(|k, _| used.contains(k));
     }
 }
 
 pub fn sk_color(c: Color) -> skia_safe::Color {
     skia_safe::Color::from_argb((c.a * 255.0).round().clamp(0.0, 255.0) as u8, c.r.round().clamp(0.0, 255.0) as u8, c.g.round().clamp(0.0, 255.0) as u8, c.b.round().clamp(0.0, 255.0) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long line cut with … keeps the letters that fit, Arabic ones too, and goes back when it fits.
+    #[test]
+    fn a_line_is_cut_where_it_does_not_fit() {
+        let fonts = Fonts::new(&[]);
+        for (words, rtl) in [("جارٍ تنزيل ملف من مايكروسوفت يناسب نسخة ويندوز لديك", true), ("Logitech G Pro X Superlight 2", false)] {
+            let style = Style { rtl, ellipsis: true, nowrap: true, ..Default::default() };
+            let key = fonts.paragraph(&style, &[Piece::Words(words, &style, None)], true, 1.0);
+            let whole = fonts.with(key, 4000.0, |p| p.max_intrinsic_width()).unwrap();
+            let cut = fonts.with(key, 120.0, |p| p.longest_line()).unwrap();
+            assert!(cut <= 120.01 && cut > 100.0, "{words}: {cut} of {whole}");
+            assert_eq!(fonts.with(key, 4000.0, |p| p.max_intrinsic_width()).unwrap(), whole);
+            assert!(fonts.with(key, 0.0, |p| p.get_line_metrics().len()).unwrap() <= 1);
+        }
+    }
 }

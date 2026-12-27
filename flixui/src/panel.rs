@@ -96,7 +96,6 @@ const ICONS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const PAGES: &[&str] = &["home", "taskbar", "start", "notify", "settingsApp", "explorer", "battery", "desk", "dock", "control", "notch", "mishmish", "program", "about"];
-const ACCENTS: &[&str] = &["orange", "blue", "yellow", "green", "purple", "red"];
 const DESK_ITEMS: &[&str] = &["clock", "date", "prayers", "reminders", "verse", "hadith"];
 /// The parts that switch on and off: the name, its page, its settings, whose state it shows.
 const PARTS: &[(&str, &str, &str, &str)] = &[
@@ -185,6 +184,10 @@ pub struct State {
     pub arts: Option<(String, Vec<String>)>,
     /// What is new, open over the window (news()): since when it goes, if it goes.
     pub news: Option<crate::news::News>,
+    /// The screen whose batteries are arranged, by its name (seatOf); "" for the first.
+    pub seat_of: String,
+    /// The account or the power button in the hand, in the small picture of the Start menu.
+    pub menu_drag: Option<crate::pages::MenuDrag>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -211,6 +214,8 @@ pub struct Panel {
     pub dirty: Rc<Cell<bool>>,
     /// Called with the settings after something was changed in them.
     pub save: Rc<dyn Fn(&Value)>,
+    /// When something was last changed here: what the program answers just after may be from before.
+    pub(crate) edited: Rc<Cell<Option<std::time::Instant>>>,
     pub close: Rc<dyn Fn()>,
     pub minimize: Rc<dyn Fn()>,
     /// Asks the program to do something, as invoke() does: its name and what it needs.
@@ -232,6 +237,101 @@ pub struct Panel {
     pub(crate) quran: Rc<RefCell<Option<Rc<crate::desk::Quran>>>>,
     /// What the program's clocks were last asked for, so that they are asked once.
     pub(crate) arts_asked: Rc<RefCell<String>>,
+    /// What each version added (dots.rs), once read; and which of it is shown where one is.
+    pub(crate) added: Rc<std::cell::OnceCell<Vec<crate::dots::Added>>>,
+    pub(crate) shown: Rc<RefCell<Vec<String>>>,
+}
+
+/// Each ready-made color of the program, as --a of style.css has it: the card opens with it.
+const TONES: [(&str, [u8; 3]); 6] = [("orange", [255, 122, 0]), ("blue", [47, 125, 246]), ("yellow", [245, 184, 0]), ("green", [32, 178, 84]), ("purple", [139, 92, 246]), ("red", [238, 51, 68])];
+
+/// The colors that go with a color of the person's own, as accentOn of ui/accent.js gives them
+/// to an element: each variable and its value. None for a ready-made color, which the sheet
+/// has. `notch`: Notchi has only --a and --a2, as colors.
+pub fn accent_vars(accent: &str, notch: bool) -> Vec<(&'static str, String)> {
+    if accent.len() != 7 {
+        return Vec::new();
+    }
+    let (true, Some(rgb)) = (accent[..].bytes().skip(1).all(|b| b.is_ascii_hexdigit()), crate::picker::rgb_of(accent)) else { return Vec::new() };
+    // toHsl
+    let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
+    let (top, low) = (r.max(g).max(b), r.min(g).min(b));
+    let (d, mut l) = (top - low, (top + low) / 2.0);
+    let h = if d == 0.0 { 0.0 } else if top == r { (g - b) / d % 6.0 } else if top == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    let (h, s) = ((h * 60.0 + 360.0) % 360.0, if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) });
+    let round = |n: f64| (n + 0.5).floor();
+    let to_rgb = |h: f64, s: f64, l: f64| [0.0, 8.0, 4.0].map(|n: f64| {
+        let k = (n + h / 30.0) % 12.0;
+        round(255.0 * (l - s * l.min(1.0 - l) * (k - 3.0).min(9.0 - k).min(1.0).max(-1.0)))
+    });
+    // How bright it is to the eye: words on it can be read, and it is seen on the dark window.
+    let at = |l: f64| {
+        let part = |v: f64| { let v = v / 255.0; if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        let [r, g, b] = to_rgb(h, s, l);
+        part(r) * 0.2126 + part(g) * 0.7152 + part(b) * 0.0722
+    };
+    while at(l) < 0.13 && l < 0.95 {
+        l += 0.01;
+    }
+    while at(l) > 0.55 && l > 0.05 {
+        l -= 0.01;
+    }
+    let mut light = (l + 0.15).min(0.9);
+    while at(light) > 0.72 && light > l {
+        light -= 0.01;
+    }
+    let numbers = |c: [f64; 3]| format!("{} {} {}", c[0], c[1], c[2]);
+    let color = |c: [f64; 3]| format!("rgb({} {} {})", c[0], c[1], c[2]);
+    let (a, a2) = (to_rgb(h, s, l), to_rgb(h, s, light));
+    if notch {
+        return vec![("--a", color(a)), ("--a2", color(a2))];
+    }
+    let (dark, warm) = (at(l) > 0.36, h < 70.0 || h > 320.0);
+    let sky = |by: f64, l: f64| to_rgb((h + if warm { -by } else { by * 0.4 } + 360.0) % 360.0, s * 0.6, l);
+    vec![
+        ("--a", numbers(a)),
+        ("--a2", numbers(a2)),
+        ("--high", color(to_rgb(h, s, light.min(l + 0.09)))),
+        ("--low", color(to_rgb(h, s, l * 0.74))),
+        ("--pale", color(to_rgb(h, s, 0.88))),
+        ("--on", color(if dark { to_rgb(h, s * 0.8, 0.08) } else { [255.0; 3] })),
+        ("--ink", numbers(if dark { to_rgb(h, s, 0.85) } else { to_rgb(h, s, 0.16) })),
+        ("--sky", numbers(sky(45.0, 0.3))),
+        ("--sky-2", numbers(sky(80.0, 0.2))),
+        ("--turn", format!("{}deg", round(h - 29.0))),
+        ("--full", format!("{:.2}", (s * 1.15).min(1.0))),
+    ]
+}
+
+/// Sets what is at this place in the settings. What stands in the way and holds nothing
+/// (a word or a number where a part should be) is replaced, never a panic.
+pub(crate) fn set(v: &mut Value, path: &[&str], to: Value) {
+    let mut at = v;
+    for &k in path {
+        if !at.is_object() {
+            *at = serde_json::json!({});
+        }
+        at = &mut at[k];
+    }
+    *at = to;
+}
+
+/// Gives what is missing of the parts and lists of the settings, or is of another kind, as it
+/// comes with the program: what is changed inside them is then there to be changed. A single
+/// value stays as it is.
+pub(crate) fn shaped(v: &mut Value, d: &Value) {
+    match d {
+        Value::Object(parts) => {
+            if !v.is_object() {
+                *v = d.clone();
+            }
+            for (k, part) in parts.iter().filter(|(_, p)| p.is_object() || p.is_array()) {
+                shaped(&mut v[k.as_str()], part);
+            }
+        }
+        Value::Array(_) if !v.is_array() => *v = d.clone(),
+        _ => {}
+    }
 }
 
 thread_local! {
@@ -268,7 +368,25 @@ impl State {
 
     /// A sentence of the page's with what goes in it.
     pub fn tn(&self, k: &str, args: &[&str]) -> String {
-        crate::words::Words::fill(&self.t(k), args)
+        self.words.say(k, self.en(), args).unwrap_or_else(|| self.t(k))
+    }
+
+    /// The color of the program now, as #rrggbb.
+    pub(crate) fn accent_now(&self) -> String {
+        match self.settings["accent"].as_str() {
+            Some(accent) if accent.starts_with('#') => accent.to_string(),
+            _ => self.tone_now(),
+        }
+    }
+
+    /// The same as the window has it, --a: a color of the person's own is made to be seen.
+    pub(crate) fn tone_now(&self) -> String {
+        let accent = self.settings["accent"].as_str().unwrap_or("orange");
+        if let Some((_, a)) = accent_vars(accent, false).first() {
+            let mut parts = a.split(' ').map(|n| n.parse().unwrap_or(0));
+            return crate::picker::hex_of([0; 3].map(|_: u8| parts.next().unwrap_or(0)));
+        }
+        crate::picker::hex_of(TONES.iter().find(|t| t.0 == accent).unwrap_or(&TONES[0]).1)
     }
 
     pub(crate) fn on(&self, part: &str) -> bool {
@@ -279,24 +397,6 @@ impl State {
         self.settings[part][k].as_f64().unwrap_or(or)
     }
 
-    /// The round corners of the notifications: what the rules give them, as app.js reads it.
-    fn radius(&self) -> f64 {
-        let rules = self.settings["notify"]["rules"].as_array();
-        let mut found = None;
-        for rule in rules.into_iter().flatten() {
-            for line in rule["styles"].as_array().into_iter().flatten() {
-                // As isRadius: "CornerRadius = 12", digits only.
-                let line = line.as_str().unwrap_or("").trim();
-                if let Some(v) = line.strip_prefix("CornerRadius").map(str::trim_start).and_then(|v| v.strip_prefix('=')).map(str::trim) {
-                    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
-                        found = found.or(v.parse::<f64>().ok());
-                    }
-                }
-            }
-        }
-        found.unwrap_or(8.0)
-    }
-
     pub(crate) fn state_of(&self, key: &str, state: &str) -> String {
         let mut s = if self.on(key) { self.states.get(state).cloned().unwrap_or_else(|| "starting".into()) } else { "off".into() };
         if s == "off" && self.on(key) {
@@ -304,12 +404,27 @@ impl State {
         }
         s
     }
+
+    /// How a part does, in words, as live() writes it: its own words for it first
+    /// (st.battery.conflict), and what the part is for beside "on".
+    pub(crate) fn state_words(&self, now: &str, state: &str, note: &str) -> String {
+        let special = format!("st.{state}.{now}");
+        let words = if self.words.get(&special, false).is_some() {
+            self.t(&special)
+        } else if now == "symbols" && self.states.contains_key("symbolsError") {
+            self.t("st.symbolsError")
+        } else {
+            self.t(&format!("st.{now}"))
+        };
+        if !note.is_empty() && now == "on" { format!("{words} · {note}") } else { words }
+    }
 }
 
 impl Panel {
     pub fn new(settings: Value, version: String) -> Panel {
         Panel {
-            state: Rc::new(RefCell::new(State { settings, states: HashMap::new(), version, page: "home".into(), lit: None, beam: 0.0, words: Default::default(), defaults: Value::Null, open: Default::default(), autostart: false, installed: false, held: false, desk_item: "clock".into(), kept: Value::Null, screens: Vec::new(), devices: Vec::new(), dock_item: -1, dock_gone: None, notch_tab: "place".into(), friend_tab: "look".into(), friend_piece: "hat".into(), wardrobe: Value::Null, friend_now: Value::Null, toast: (String::new(), false, false, None), picker: None, sure: None, city: None, rule_new: false, key_wait: None, dock_drag: None, dock_dragged: false, dock_files: None, up: Default::default(), busy: Default::default(), win_now: None, arts: None, news: None })),
+            state: Rc::new(RefCell::new(State { settings, states: HashMap::new(), version, page: "home".into(), lit: None, beam: 0.0, words: Default::default(), defaults: Value::Null, open: Default::default(), autostart: false, installed: false, held: false, desk_item: "clock".into(), kept: Value::Null, screens: Vec::new(), devices: Vec::new(), dock_item: -1, dock_gone: None, notch_tab: "place".into(), friend_tab: "look".into(), friend_piece: "hat".into(), wardrobe: Value::Null, friend_now: Value::Null, toast: (String::new(), false, false, None), picker: None, sure: None, city: None, rule_new: false, key_wait: None, dock_drag: None, dock_dragged: false, dock_files: None, up: Default::default(), busy: Default::default(), win_now: None, arts: None, news: None, seat_of: String::new(), menu_drag: None })),
+            edited: Rc::new(Cell::new(None)),
             dirty: Rc::new(Cell::new(false)),
             save: Rc::new(|_| {}),
             close: Rc::new(|| {}),
@@ -319,7 +434,7 @@ impl Panel {
             ready: Rc::new(|_| true),
             read: Rc::new(|_| None),
             quran: Default::default(),
-            arts_asked: Default::default(),
+            arts_asked: Default::default(), added: Default::default(), shown: Default::default(),
             friend_shown: Rc::new(RefCell::new(String::new())),
             colors: Rc::new(Cell::new(0)),
         }
@@ -348,9 +463,26 @@ impl Panel {
 
     /// Changes the settings as `f` does, saves them, and has the page built again.
     pub(crate) fn change(&self, f: impl FnOnce(&mut Value)) {
+        self.edit(f);
+        let now = self.state.borrow().settings.clone();
+        (self.save)(&now);
+    }
+
+    /// The same, not saved: a row that was only added and says nothing yet. `f` may show a
+    /// toast or look at the state: nothing of it is held meanwhile.
+    pub(crate) fn edit(&self, f: impl FnOnce(&mut Value)) {
+        let (mut now, was) = {
+            let s = self.state.borrow();
+            (s.settings.clone(), s.settings["lang"].clone())
+        };
+        f(&mut now);
         let mut s = self.state.borrow_mut();
-        f(&mut s.settings);
-        (self.save)(&s.settings);
+        // The version's row is said again in the other language.
+        if now["lang"] != was && !s.up.checking {
+            s.up.note = None;
+        }
+        s.settings = now;
+        self.edited.set(Some(std::time::Instant::now()));
         self.dirty.set(true);
     }
 
@@ -413,6 +545,14 @@ impl Panel {
         true
     }
 
+    /// A part switched on or off, by its card or on its page.
+    pub(crate) fn switch_part(&self, key: &str, on: bool) {
+        self.change(|v| set(v, &[key, "on"], Value::Bool(on)));
+        if key == "explorer" && !on {
+            self.toast("explorer.offToast", false);
+        }
+    }
+
     pub(crate) fn show(&self, page: &str) {
         self.close_picker();
         // The Start menu kept open is let go when its page is left.
@@ -422,9 +562,7 @@ impl Panel {
             (self.act)("hold_start", serde_json::json!({ "on": false }));
         }
         let mut s = self.state.borrow_mut();
-        if s.page != page {
-            s.up.note = None;
-        }
+        s.menu_drag = None;
         s.page = page.into();
         let poll = page == "mishmish" && !s.busy.contains("friend");
         drop(s);
@@ -440,6 +578,11 @@ impl Panel {
     /// has the focus. True if it was such a key.
     pub fn window_key(&self, code: u32, ctrl: bool) -> bool {
         if !ctrl {
+            // The card to choose a color shuts, as picker.js has it.
+            if matches!(code, 0x1B | 0x0D) && self.picker_open() {
+                self.close_picker();
+                return true;
+            }
             return matches!(code, 0x1B | 0x0D | 0x20) && self.close_news();
         }
         let by = match code {
@@ -451,7 +594,7 @@ impl Panel {
         let now = self.state.borrow().settings["windowSize"].as_i64().unwrap_or(100);
         let size = if by == 0 { 100 } else if by > 0 { now.div_euclid(10) * 10 + by } else { (now + 9).div_euclid(10) * 10 + by };
         let size = size.clamp(80, 150);
-        self.change(|v| v["windowSize"] = Value::from(size));
+        self.change(|v| set(v, &["windowSize"], Value::from(size)));
         self.state.borrow_mut().win_now = Some((size as u32, None));
         true
     }
@@ -459,12 +602,16 @@ impl Panel {
     /// The whole window as it is now: index.html with what render() and live() put in it.
     pub fn render(&self) -> El {
         self.colors.set(0);
+        let dots = self.dots();
         let s = self.state.borrow();
         let en = s.en();
         let accent = s.settings["accent"].as_str().unwrap_or("orange").to_string();
         let mut root = h("html").attr("lang", if en { "en" } else { "ar" }).attr("dir", if en { "ltr" } else { "rtl" }).attr("data-theme", s.settings["theme"].as_str().unwrap_or("dark")).attr("data-accent", if accent.starts_with('#') { "own".to_string() } else { accent.clone() });
+        for (k, v) in accent_vars(&accent, false) {
+            root = root.var(k, v);
+        }
         if let Some(font) = s.settings["text"]["font"].as_str().filter(|f| !f.is_empty()) {
-            root = root.var("--font", format!("\"{font}\""));
+            root = root.var("--font", format!("\"{}\"", font.replace('"', "")));
         }
         let side = h("aside").class("side").attr("data-tauri-drag-region", "")
             .child(h("div").class("brand").attr("data-tauri-drag-region", "").child(h("img").class("mark").attr("src", "mark.png")).child(h("span").class("word").text("FLIX DESK")))
@@ -516,15 +663,17 @@ impl Panel {
                 _ => page,
             });
         }
-        let toast = h("div").class("toast").class_if("show", s.toast.2).class_if("bad", s.toast.1).id("toast").attr("role", "status").text(s.toast.0.clone());
+        let toast = h("div").class("toast").class_if("show", s.toast.2).class_if("bad", s.toast.1 && s.toast.2).id("toast").attr("role", "status").text(s.toast.0.clone());
         let card = self.picker_card(&s);
         let hand = self.dock_hand(&s);
         let dragging = hand.is_some();
-        let win_now = s.win_now.map(|w| w.0);
-        let news = self.news_card(&s);
+        let (win_now, held) = (s.win_now.map(|w| w.0), s.held);
+        let (news, page) = (self.news_card(&s), s.page.clone());
         drop(s);
-        let body = h("body").class_if("dragging", dragging).child(h("div").class("app").child(side).child(main).child_if(news)).child(toast).child(h("output").id("win-now").class_if("on", win_now.is_some()).text(win_now.map_or(String::new(), |n| format!("{n}%"))));
-        root.child(body.child_if(card).child_if(hand))
+        let body = h("body").class_if("dragging", dragging).class_if("menu-held", held).child(h("div").class("app").child(side).child(main).child_if(news)).child(toast).child(h("output").id("win-now").class_if("on", win_now.is_some()).text(win_now.map_or(String::new(), |n| format!("{n}%"))));
+        let mut root = root.child(body.child_if(card).child_if(hand));
+        dots.on(&mut root, &page);
+        root
     }
 
     /// The first page: the picture with the taskbar as it is, the three numbers, the parts.
@@ -534,8 +683,7 @@ impl Panel {
         let mode = if glass_on { s.settings["glass"]["mode"].as_str().unwrap_or("normal").to_string() } else { "normal".into() };
         let line = if glass_on { s.settings["glass"]["line"].as_bool().unwrap_or(true) } else { true };
         let tint = s.settings["glass"]["tint"].as_str().unwrap_or("#00000000").to_string();
-        let rad = if s.on("notify") && s.settings["notify"]["useRules"].as_bool().unwrap_or(false) { s.radius() } else { 8.0 };
-        let mine = if s.settings["accent"].as_str().unwrap_or("").starts_with('#') { "own".to_string() } else { s.settings["accent"].as_str().unwrap_or("orange").to_string() };
+        let rad = if s.on("notify") && s.settings["notify"]["useRules"].as_bool().unwrap_or(false) { crate::pages::radius(&s.settings) } else { 8.0 };
 
         // The light around the picture: where the pointer was, and how far it has gone.
         let mut hero = h("div").class("hero").id("hero");
@@ -549,15 +697,6 @@ impl Panel {
                 me.dirty.set(true);
             }
         }));
-        let tones = ACCENTS.iter().map(|&c| c.to_string()).chain(Some("own".to_string())).map(|c| {
-            let me = self.clone();
-            let pick = c.clone();
-            h("button").attr("data-c", c.clone()).class_if("on", c == mine).on_click(move || {
-                if pick != "own" {
-                    me.change(|v| v["accent"] = Value::String(pick.clone()));
-                }
-            })
-        });
         let bar_background = match mode.as_str() {
             "normal" => "rgba(28,30,38,.94)".to_string(),
             "acrylic" => format!("linear-gradient({tint}, {tint}), rgba(40,42,54,.35)"),
@@ -584,7 +723,7 @@ impl Panel {
                 .child(h("p").id("hero-lead").text(s.t(lead))))
             .child(h("div").class("desk").var("--h", format!("{}px", b.0)).var("--i", format!("{}px", b.1)).var("--b", format!("{}px", b.2)).var("--rad", format!("{rad}px"))
                 .child(h("div").class("desk-pop").child(h("i")).child(h("i")).child(h("i")).child(h("b")))
-                .child(h("div").class("desk-bar").id("tones").var("background", bar_background).var("backdrop-filter", if mode == "acrylic" { "blur(18px)" } else { "none" }).var("border-top-color", if line { "rgba(255,255,255,.16)" } else { "transparent" }).children(tones))
+                .child(h("div").class("desk-bar").id("tones").var("background", bar_background).var("backdrop-filter", if mode == "acrylic" { "blur(18px)" } else { "none" }).var("border-top-color", if line { "rgba(255,255,255,.16)" } else { "transparent" }).children(self.tones(s)))
                 .child(h("small").text(s.t("home.real"))));
 
         let glass_word = s.t(&format!("m.{mode}"));
@@ -599,10 +738,17 @@ impl Panel {
         let parts = h("div").class("parts").id("parts").children(PARTS.iter().map(|&(name, go, key, state)| {
             let on = s.on(key);
             let st = s.state_of(key, state);
-            let words = if st == "symbols" && s.states.contains_key("symbolsError") { s.t("st.symbolsError") } else { s.t(&format!("st.{st}")) };
+            let words = s.state_words(&st, state, "");
             let extra = match key {
-                "battery" => Some(h("div").class("chips")),
-                "desk" => Some(h("div").class("marks").children(DESK_ITEMS.iter().map(|&k| h("span").attr("data-mark", k).class_if("on", on && s.settings["desk"][k]["on"].as_bool().unwrap_or(false)).html(&icon(k))))),
+                "battery" => {
+                    let low = s.settings["battery"]["lowLevel"].as_i64().unwrap_or(0);
+                    let all = if on { s.devices.as_slice() } else { &[] };
+                    Some(h("div").class("chips").children(all.iter().map(|d| {
+                        let title = if d.name.is_empty() { s.t(&format!("d.{}", d.kind)) } else { d.name.clone() };
+                        h("span").class("chip").class_if("low", d.percent <= low).attr("title", title).html(&format!("{}<b>{}%</b>", icon(&d.kind), d.percent))
+                    })))
+                }
+                "desk" => Some(h("div").class("marks").children(DESK_ITEMS.iter().map(|&k| h("span").attr("data-mark", k).attr("title", s.t(&format!("i.{k}"))).class_if("on", on && s.settings["desk"][k]["on"].as_bool().unwrap_or(false)).html(&icon(k))))),
                 "dock" => Some(h("div").class("marks tiny").attr("dir", "ltr").children(
                     s.settings["dock"]["items"].as_array().into_iter().flatten().filter(|i| i["path"].as_str() != Some("-")).take(12).map(crate::dock::picture),
                 )),
@@ -613,10 +759,161 @@ impl Panel {
                 .child(h("div").class("mod-badge").html(&icon(name)))
                 .child(h("div").class("label").on_click(move || go_me.show(go))
                     .child(h("b").text(s.t(name)))
-                    .child(h("span").child(h("span").class("state").class(&st).attr("data-state", state).attr("data-key", key).text(words))))
+                    .child(h("span").child(h("span").class("state").class(&st).attr("data-state", state).attr("data-key", key).attr("title", &words).text(words))))
                 .child_if(extra)
-                .child(h("label").class("switch").child(h("input").attr("type", "checkbox").checked(on).on_change(move |v| flip.change(|s| s[key]["on"] = Value::Bool(v)))).child(h("i")))
+                .child(h("label").class("switch").child(h("input").attr("type", "checkbox").checked(on).on_change(move |v| flip.switch_part(key, v))).child(h("i")))
         }));
         page.child(hero).child(strip).child(parts)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub(crate) fn page(file: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(file)).unwrap()
+    }
+
+    pub(crate) fn window(change: impl FnOnce(&mut Value)) -> Panel {
+        let defaults: Value = serde_json::from_str(&page("defaults.json")).unwrap();
+        let mut settings = defaults.clone();
+        change(&mut settings);
+        let panel = Panel::new(Value::Null, String::new());
+        thread_local! {
+            static WORDS: Rc<crate::words::Words> = Rc::new(crate::words::Words::from_js(&crate::words::tests::page().iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        panel.state.borrow_mut().words = WORDS.with(Rc::clone);
+        panel.loaded(&json!({ "settings": settings, "defaults": defaults, "version": "2.15.0" }));
+        panel
+    }
+
+    /// The numbers are those that node gives for accentParts of ui/accent.js.
+    #[test]
+    fn an_own_color_gives_what_the_page_gives() {
+        let all = [
+            ("#eb1212", ["235 18 18", "242 87 87", "rgb(240 59 59)", "rgb(174 13 13)", "rgb(251 198 198)", "rgb(255 255 255)", "76 6 6", "116 37 96", "60 25 77", "-29deg", "0.99"]),
+            ("#000000", ["102 102 102", "140 140 140", "rgb(125 125 125)", "rgb(75 75 75)", "rgb(224 224 224)", "rgb(255 255 255)", "41 41 41", "77 77 77", "51 51 51", "-29deg", "0.00"]),
+            ("#ffffff", ["194 194 194", "219 219 219", "rgb(217 217 217)", "rgb(143 143 143)", "rgb(224 224 224)", "rgb(20 20 20)", "217 217 217", "77 77 77", "51 51 51", "-29deg", "0.00"]),
+            ("#12AB9F", ["18 171 159", "34 232 216", "rgb(22 213 198)", "rgb(13 127 118)", "rgb(200 249 245)", "rgb(255 255 255)", "8 74 69", "39 97 114", "26 53 76", "146deg", "0.93"]),
+            ("#ffe600", ["214 193 0", "245 221 0", "rgb(245 221 0)", "rgb(159 143 0)", "rgb(255 249 194)", "rgb(37 34 4)", "255 248 179", "122 45 31", "82 20 47", "25deg", "1.00"]),
+            ("#1a0033", ["140 20 255", "177 97 255", "rgb(162 66 255)", "rgb(104 0 204)", "rgb(225 194 255)", "rgb(255 255 255)", "42 0 82", "105 31 122", "82 20 79", "242deg", "1.00"]),
+        ];
+        for (hex, want) in all {
+            assert_eq!(accent_vars(hex, false).iter().map(|v| v.1.as_str()).collect::<Vec<_>>(), want, "{hex}");
+        }
+        assert_eq!(accent_vars("#eb1212", true), [("--a", "rgb(235 18 18)".to_string()), ("--a2", "rgb(242 87 87)".to_string())]);
+        for none in ["orange", "", "#abc", "#12345", "#12345g", "#اااa", "احمررر"] {
+            assert!(accent_vars(none, false).is_empty(), "{none}");
+        }
+        // And the page has them on it.
+        let el = window(|v| v["accent"] = json!("#eb1212")).render();
+        assert!(el.style.contains(&("--a".into(), "235 18 18".into())));
+    }
+
+    #[test]
+    fn the_ready_made_colors_are_the_sheets() {
+        let sheet = page("ui/style.css");
+        for (name, [r, g, b]) in TONES {
+            assert!(sheet.contains(&if name == "orange" { format!("--a: {r} {g} {b};") } else { format!("[data-accent={name}] {{ --a: {r} {g} {b};") }), "{name}");
+        }
+    }
+
+    /// The program ends when anything in it panics: no settings may do that to a page.
+    #[test]
+    fn odd_settings_end_nothing() {
+        let odd = [Value::Null, json!(5), json!(-1e300), json!("x"), json!("ععععععع"), json!([]), json!([1, null, "x"]), json!({}), json!(true)];
+        let draw = |settings: &Value| {
+            let panel = window(|v| *v = settings.clone());
+            for p in ["home", "taskbar", "start", "notify", "settingsApp", "explorer", "battery", "program", "about"] {
+                panel.state.borrow_mut().open.extend(["adv.start", "adv.notify", "adv.settingsApp"].map(String::from));
+                panel.show(p);
+                // As they are too, were they ever to come so while the window is open.
+                panel.state.borrow_mut().settings = settings.clone();
+                let page = panel.render();
+                click_all(&page);
+                panel.render();
+            }
+        };
+        // What a click, a switch, a slider and a field do, each once.
+        fn click_all(el: &El) {
+            use crate::dom::Event;
+            let told = [(&el.on_change, Event::Change(true)), (&el.on_change, Event::Pick("x".into())), (&el.on_input, Event::Input(7.0)), (&el.on_commit, Event::Commit("a\nb".into()))];
+            for (f, e) in told {
+                if let Some(f) = f {
+                    f(&e);
+                }
+            }
+            if let (Some(f), true) = (&el.on_click, el.tag != "summary") {
+                f(&Event::Click);
+            }
+            el.kids.iter().for_each(click_all);
+        }
+        for bad in &odd {
+            draw(bad);
+        }
+        let whole: Value = serde_json::from_str(&page("defaults.json")).unwrap();
+        for part in ["taskbar", "glass", "logo", "menu", "volume", "start", "notify", "settingsApp", "explorer", "battery", "text", "accent", "lang", "theme", "windowSize"] {
+            for bad in &odd {
+                let mut v = whole.clone();
+                v[part] = bad.clone();
+                draw(&v);
+            }
+            for k in whole[part].as_object().into_iter().flat_map(|o| o.keys()) {
+                for bad in [&odd[0], &odd[2], &odd[4], &odd[6]] {
+                    let mut v = whole.clone();
+                    v[part][k] = bad.clone();
+                    draw(&v);
+                }
+            }
+        }
+    }
+
+    /// A ready look chosen: the person's own changes give way, and a toast says so (it once ended the program).
+    #[test]
+    fn a_change_may_show_a_toast() {
+        let panel = window(|_| {});
+        panel.change(|v| {
+            v["lang"] = json!("en");
+            panel.toast("theme.swap", false);
+        });
+        assert!(panel.state.borrow().toast.2);
+        panel.switch_part("explorer", false);
+        assert_eq!(panel.state.borrow().toast.0, panel.state.borrow().t("explorer.offToast"));
+    }
+
+    /// A color that is the program's opens the card with it, as the window has it.
+    #[test]
+    fn a_shade_without_a_color_opens_on_the_programs() {
+        for (accent, now) in [("blue", "#2f7df6"), ("#EB1212", "#eb1212"), ("#000000", "#666666")] {
+            let panel = window(|v| v["accent"] = json!(accent));
+            let s = panel.state.borrow();
+            let dots = panel.shades(&s, &["", "#223044"], "", &[("", "mine", "q.mine", None)], |_, _| {});
+            assert!(dots.kids[2].style.contains(&("--c".into(), now.into())), "{accent}");
+            assert_eq!(s.accent_now(), if accent == "blue" { now } else { accent });
+        }
+    }
+
+    #[test]
+    fn a_part_says_how_it_does_in_its_own_words() {
+        let panel = window(|_| {});
+        let s = panel.state.borrow();
+        assert_eq!(s.state_words("conflict", "battery", ""), s.t("st.battery.conflict"));
+        assert_eq!(s.state_words("on", "taskbar", "x"), format!("{} · x", s.t("st.on")));
+    }
+
+    /// What the program answers just after a change here is from before it.
+    #[test]
+    fn an_answer_from_before_a_change_takes_nothing_back() {
+        let panel = window(|_| {});
+        let before = panel.state.borrow().settings.clone();
+        panel.change(|v| v["taskbar"]["height"] = json!(77));
+        let answer = json!({ "settings": before, "defaults": before, "version": "2.15.0" });
+        assert!(!panel.loaded(&answer));
+        assert_eq!(panel.state.borrow().settings["taskbar"]["height"], 77);
+        panel.edited.set(None);
+        assert!(panel.loaded(&answer));
+        assert_ne!(panel.state.borrow().settings["taskbar"]["height"], 77);
     }
 }

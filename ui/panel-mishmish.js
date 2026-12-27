@@ -215,7 +215,7 @@ function friendBody() {
   if (!box) return;
   document.querySelectorAll('#mishmish .tab').forEach(b => { b.classList.toggle('on', b.value === friendTab); b.ariaSelected = b.value === friendTab; });
   box.replaceChildren(...friendTabs[friendTab]().filter(Boolean));
-  live();
+  live(); dots();
 }
 
 /// How it is, asked for while someone looks at its page.

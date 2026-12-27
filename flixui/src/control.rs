@@ -1,6 +1,7 @@
 //! The page of the control center, as panel-control.js builds it: its color, how
 //! clear it is, its size and which controls are on it.
 use crate::controls::whole;
+use crate::panel::set;
 use crate::dom::{h, El};
 use crate::panel::{Panel, State};
 use serde_json::{json, Value};
@@ -13,7 +14,7 @@ impl Panel {
         let c = &s.settings["control"];
         let num = |k: &'static str, min: f64, max: f64| {
             let name = format!("q.{k}");
-            self.row(&s.t(&name), &s.t(&format!("{name}.note")), vec![self.number(min, max, c[k].as_f64().unwrap_or(min), move |v, n| v["control"][k] = whole(n))])
+            self.row(&s.t(&name), &s.t(&format!("{name}.note")), vec![self.number(min, max, c[k].as_f64().unwrap_or(min), move |v, n| set(v, &["control", k], whole(n)))])
         };
         let me = self.clone();
         let show = h("button").class("ghost").text(s.t("control.show")).on_click(move || (me.act)("control_open", Value::Null));
@@ -25,16 +26,16 @@ impl Panel {
                 if !on {
                     now.push(json!(k));
                 }
-                v["control"]["hidden"] = Value::Array(now);
+                set(v, &["control", "hidden"], Value::Array(now));
             })])
         });
         page.child(self.head(s, "control", Some(&["control"])))
             .child(self.master_with(s, "control", "control", "control", &s.t("control"), "", vec![show]))
             .child(self.group(s, "q.look"))
             .child(self.rows(s, "control", vec![
-                self.row(&s.t("q.color"), &s.t("q.color.note"), vec![self.shades(s, &SHADES, c["color"].as_str().unwrap_or(""), &[], |v, col| v["control"]["color"] = Value::String(col.into()))]),
+                self.row(&s.t("q.color"), &s.t("q.color.note"), vec![self.shades(s, &SHADES, c["color"].as_str().unwrap_or(""), &[], |v, col| set(v, &["control", "color"], Value::String(col.into())))]),
                 num("fill", 0.0, 100.0),
-                self.row(&s.t("q.panel"), &s.t("q.panel.note"), vec![self.toggle(c["panel"].as_bool().unwrap_or(false), |v, on| v["control"]["panel"] = Value::Bool(on))]),
+                self.row(&s.t("q.panel"), &s.t("q.panel.note"), vec![self.toggle(c["panel"].as_bool().unwrap_or(false), |v, on| set(v, &["control", "panel"], Value::Bool(on)))]),
                 num("cover", 0.0, 100.0),
                 num("blur", 0.0, 60.0),
                 num("scale", 70.0, 150.0),

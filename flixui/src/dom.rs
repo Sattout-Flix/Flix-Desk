@@ -90,6 +90,20 @@ pub(crate) fn key_taken() -> bool {
     TAKEN.with(|t| t.replace(false))
 }
 
+thread_local! {
+    static SHOW: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The element with this id is scrolled to the middle once the page is built, as
+/// scrollIntoView({ block: 'center' }).
+pub fn show_soon(id: &str) {
+    SHOW.with(|s| *s.borrow_mut() = Some(id.into()));
+}
+
+pub(crate) fn show_asked() -> Option<String> {
+    SHOW.with(|s| s.borrow_mut().take())
+}
+
 /// What has the focus loses it once the page is done, as element.blur().
 pub fn blur_soon() {
     LEAVE.with(|t| t.set(true));
@@ -125,6 +139,8 @@ pub struct Shape {
     pub stroke: Option<String>,
     pub stroke_width: Option<f32>,
     pub opacity: Option<f32>,
+    /// Of its inside alone (fill-opacity).
+    pub fill_opacity: Option<f32>,
 }
 
 #[derive(Clone, Default)]
@@ -517,7 +533,7 @@ pub fn parse_svg(view: &str, inner: &str) -> Svg {
         let get = |k: &str| attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
         if let Some(path) = shape_path(tag, &get) {
             let opacity = get("opacity").and_then(|o| o.parse().ok());
-            shapes.push(Shape { path, fill: get("fill").map(str::to_string), stroke: get("stroke").map(str::to_string), stroke_width: get("stroke-width").and_then(|w| w.parse().ok()), opacity });
+            shapes.push(Shape { path, fill: get("fill").map(str::to_string), stroke: get("stroke").map(str::to_string), stroke_width: get("stroke-width").and_then(|w| w.parse().ok()), opacity, fill_opacity: get("fill-opacity").and_then(|o| o.parse().ok()) });
         }
     }
     Svg { view, shapes }

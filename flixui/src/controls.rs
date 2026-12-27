@@ -3,7 +3,7 @@
 //! sliders with their number, colors. The same elements and classes, so that
 //! the same sheet styles them; what live() changes in them is set as they are built.
 use crate::dom::{h, El};
-use crate::panel::{icon, Panel, State};
+use crate::panel::{icon, set, Panel, State};
 use serde_json::Value;
 use std::rc::Rc;
 
@@ -32,9 +32,9 @@ impl Panel {
                             _ => &[],
                         };
                         let was: Vec<(&str, Value)> = keep.iter().map(|&k| (k, v[p][k].clone())).collect();
-                        v[p] = d[p].clone();
+                        set(v, &[p], d[p].clone());
                         for (k, old) in was.into_iter().filter(|(_, old)| !old.is_null()) {
-                            v[p][k] = old;
+                            set(v, &[p, k], old);
                         }
                     }
                 });
@@ -54,28 +54,21 @@ impl Panel {
     pub(crate) fn master_with(&self, s: &State, ico: &str, key: &str, state: &str, title: &str, note: &str, more: Vec<El>) -> El {
         let on = s.on(key);
         let now = s.state_of(key, state);
-        let special = format!("st.{state}.{now}");
-        let mut words = if s.words.get(&special, false).is_some() {
-            s.t(&special)
-        } else if now == "symbols" && s.states.contains_key("symbolsError") {
-            s.t("st.symbolsError")
-        } else {
-            s.t(&format!("st.{now}"))
-        };
-        if !note.is_empty() && now == "on" {
-            words = format!("{words} · {note}");
-        }
+        let words = s.state_words(&now, state, note);
         let retry = !matches!(s.states.get(state).map(String::as_str), Some("paused" | "failed"));
         let key_owned = key.to_string();
         h("div").class("master").class_if("enabled", on).attr("data-on", key)
             .child(h("div").class("mod-badge").html(&icon(ico)))
-            .child(h("div").class("label").child(h("b").text(title)).child(h("span").child(h("span").class("state").class(&now).attr("data-state", state).attr("data-key", key).attr("data-note", note).text(words))))
+            .child(h("div").class("label").child(h("b").text(title)).child(h("span").child(h("span").class("state").class(&now).attr("data-state", state).attr("data-key", key).attr("data-note", note).attr("title", &words).text(words))))
             .child({
                 let me = self.clone();
                 h("button").class("ghost").hidden_if(retry).attr("data-retry", state).text(s.t("retry")).on_click(move || (me.act)("retry", Value::Null))
             })
             .children(more)
-            .child(self.toggle(on, move |v, on| v[&key_owned]["on"] = Value::Bool(on)))
+            .child({
+                let me = self.clone();
+                h("label").class("switch").child(h("input").attr("type", "checkbox").checked(on).on_change(move |on| me.switch_part(&key_owned, on))).child(h("i"))
+            })
     }
 
     /// A row: its name, what it does, and the controls that set it.
@@ -145,10 +138,9 @@ impl Panel {
     pub(crate) fn number_row(&self, s: &State, part: &str, k: &'static str, min: f64, max: f64) -> El {
         let part_owned = part.to_string();
         let now = s.num(part, k, min);
-        self.row(&s.t(k), "", vec![self.number(min, max, now, move |v, n| v[&part_owned][k] = whole(n))])
+        self.row(&s.t(k), "", vec![self.number(min, max, now, move |v, n| set(v, &[&part_owned, k], whole(n)))])
     }
 
-    /// A color, shown; pressed, the card to choose another opens.
     /// What cannot be taken back needs a second press: the first turns the button red and
     /// asks again for 4 seconds; the second does it.
     pub(crate) fn sure(&self, s: &State, k: &str, class: &str, f: impl Fn(&Panel) + 'static) -> El {
@@ -168,12 +160,13 @@ impl Panel {
 
     /// A choice among words, as a <select>: the chosen word shown, the browser's arrow at its end.
     pub(crate) fn select(&self, options: Vec<(String, String)>, now: &str, set: impl Fn(&mut Value, &str) + 'static) -> El {
-        let on = options.iter().position(|(v, _)| v == now).unwrap_or(0);
-        let shown = options.get(on).map(|(_, t)| t.clone()).unwrap_or_default();
+        // One that is not among them, as from an older version: nothing is shown, as in the browser.
+        let on = options.iter().position(|(v, _)| v == now);
+        let shown = on.map(|i| options[i].1.clone()).unwrap_or_default();
         let me = self.clone();
         // Its options, unseen, as the list the browser opens shows them.
         h("select").child(h("div").attr("pseudo", "-internal-menulist-text").text(shown))
-            .children(options.into_iter().enumerate().map(|(i, (v, t))| h("option").attr("value", v).checked(i == on).text(t)))
+            .children(options.into_iter().enumerate().map(|(i, (v, t))| h("option").attr("value", v).checked(Some(i) == on).text(t)))
             .on_pick(move |v| me.change(|s| set(s, v)))
     }
 
@@ -202,12 +195,12 @@ impl Panel {
             let me = self.clone();
             let pick = c.clone();
             let title = s.t(&format!("c.{c}"));
-            h("button").attr("data-c", &c).attr("title", &title).attr("aria-label", format!("{}: {title}", s.t("accent"))).class_if("on", c == mine).attr("aria-pressed", if c == mine { "true" } else { "false" }).on_click(move || {
-                // The user's own opens the card to choose it, which is not made yet.
-                if pick != "own" {
-                    me.change(|v| v["accent"] = Value::String(pick.clone()));
-                }
-            })
+            let b = h("button").attr("data-c", &c).attr("title", &title).attr("aria-label", format!("{}: {title}", s.t("accent"))).class_if("on", c == mine).attr("aria-pressed", if c == mine { "true" } else { "false" });
+            if c == "own" {
+                // The card opens with the color that is on now.
+                return self.opens_picker(b, s.accent_now(), |v, c| set(v, &["accent"], Value::String(c.into())));
+            }
+            b.on_click(move || me.change(|v| set(v, &["accent"], Value::String(pick.clone()))))
         }).collect()
     }
 
@@ -217,7 +210,7 @@ impl Panel {
         let set = std::rc::Rc::new(set);
         let word = |c: &str| words.iter().find(|w| w.0 == c);
         // What a word's dot is now: its own color, or the program's.
-        let shown = |c: &str| if c.starts_with('#') { c.to_string() } else { word(c).and_then(|w| w.3.clone()).unwrap_or_else(|| "rgb(var(--a))".into()) };
+        let shown = |c: &str| if c.starts_with('#') { c.to_string() } else { word(c).and_then(|w| w.3.clone()).unwrap_or_else(|| s.tone_now()) };
         let dots = list.iter().map(|&c| {
             let (me, set, pick) = (self.clone(), set.clone(), c.to_string());
             let w = word(c);
@@ -310,5 +303,89 @@ pub fn fmt(n: f64) -> String {
         format!("{}", n as i64)
     } else {
         format!("{n}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::tests::{page, window};
+
+    /// Whoever adds an option to the web page learns here that this window lacks it: each
+    /// setting of defaults.json that the page's script of its part (ui/) names is to be named
+    /// in the file of that part here. What the page offers and this window is not to: below, with why.
+    const LEFT_OUT: [&str; 1] = [
+        // The clothes are shown by the names the program gives them (friend_wardrobe), not by names here.
+        "mishmish.look.clothes.hat",
+    ];
+
+    /// Code without its comments, its tables of words and its tests.
+    fn code(file: &str) -> String {
+        let text = page(file).replace("\r\n", "\n");
+        let text = text.split("#[cfg(test)]").next().unwrap_or("");
+        let mut table = false;
+        let mut out = String::new();
+        for line in text.lines() {
+            if line.starts_with("const ") && line.ends_with("TEXT = {") || line == "const T = {" {
+                table = true;
+            }
+            if !table && !line.trim_start().starts_with("//") {
+                out += line;
+                out.push('\n');
+            }
+            if table && line.starts_with('}') {
+                table = false;
+            }
+        }
+        out
+    }
+
+    fn names(code: &str, word: &str) -> bool {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        code.match_indices(word).any(|(i, _)| !code[..i].ends_with(part) && !code[i + word.len()..].starts_with(part))
+    }
+
+    #[test]
+    fn every_setting_the_page_offers_is_here() {
+        let defaults: Value = serde_json::from_str(&page("defaults.json")).unwrap();
+        let web = |part: &str| match part {
+            "desk" | "dock" | "control" | "notch" | "mishmish" => code(&format!("ui/panel-{part}.js")),
+            _ => code("ui/app.js") + &code("ui/panel-start.js") + &code("ui/panel-update.js"),
+        };
+        let here = |part: &str| match part {
+            "desk" | "dock" | "control" | "notch" | "mishmish" => code(&format!("flixui/src/{part}.rs")),
+            _ => ["pages", "panel", "program", "news"].map(|f| code(&format!("flixui/src/{f}.rs"))).concat(),
+        };
+        fn walk(v: &Value, path: &str, out: &mut Vec<String>) {
+            for (k, v) in v.as_object().into_iter().flatten() {
+                let path = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                walk(v, &path, out);
+                out.push(path);
+            }
+        }
+        let mut missing = Vec::new();
+        for (part, v) in defaults.as_object().unwrap() {
+            let (web, here) = (web(part), here(part));
+            let mut all = Vec::new();
+            walk(v, part, &mut all);
+            if !v.is_object() {
+                all.push(part.clone());
+            }
+            missing.extend(all.into_iter().filter(|path| {
+                let name = path.rsplit('.').next().unwrap();
+                names(&web, name) && !names(&here, name) && !LEFT_OUT.contains(&path.as_str())
+            }));
+        }
+        assert!(missing.is_empty(), "the web page (ui/) offers these settings, and the light window (flixui/src) does not: {missing:?}. Add them to flixui/src too, or to LEFT_OUT with why.");
+    }
+
+    /// A choice that is not among those of a list shows nothing, as in the browser.
+    #[test]
+    fn an_unknown_choice_shows_nothing() {
+        let panel = window(|_| {});
+        let options = || vec![("a".to_string(), "A".to_string()), ("b".to_string(), "B".to_string())];
+        let shown = |now: &str| panel.select(options(), now, |_, _| {}).kids[0].kids.first().and_then(|t| t.text.clone());
+        assert_eq!(shown("b").as_deref(), Some("B"));
+        assert_eq!(shown("old"), None);
     }
 }

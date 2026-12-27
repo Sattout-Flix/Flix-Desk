@@ -402,7 +402,8 @@ fn drape(text: &str, unit: f32, left: f32, room: f32, ground: &Ground) -> Measur
             each[i] = each[i - 1].min(each[i + 1]);
         }
     }
-    Measure { h: each.iter().copied().fold(f32::MIN, f32::max), ground: true, each: Some(each) }
+    // As drape() gives no land: their shadow falls on the hills too.
+    Measure { h: each.iter().copied().fold(f32::MIN, f32::max), ground: false, each: Some(each) }
 }
 
 /// A piece of the picture behind, k pixels to one, as a canvas copies it: on black.

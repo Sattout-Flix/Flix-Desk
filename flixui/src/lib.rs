@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod css;
 pub mod dom;
+mod dots;
 pub mod style;
 pub mod values;
 pub mod layout;
@@ -28,4 +29,7 @@ pub mod dropper;
 pub mod program;
 pub mod news;
 pub mod files;
+pub mod tip;
 pub mod app;
+#[cfg(test)]
+mod odd;

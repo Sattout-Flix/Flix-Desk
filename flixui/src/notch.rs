@@ -10,7 +10,7 @@ const EYES: [&str; 8] = ["pill", "dots", "round", "shiny", "smile", "cat", "robo
 const EDGES: [&str; 4] = ["spin", "twin", "pulse", "flash"];
 const LIGHTS: [&str; 7] = ["", "#ff375f", "#ffd60a", "#30d158", "#64d2ff", "#bf5af2", "#ffffff"];
 /// Each tab and its picture.
-const TABS: [(&str, &str); 17] = [
+pub(crate) const TABS: [(&str, &str); 17] = [
     ("place", "screen"), ("look", "look"), ("small", "strip"), ("pages", "pages"), ("notice", "remind"), ("keys", "keys"), ("music", "note"), ("timer", "timer"), ("water", "water"),
     ("shelf", "shelf"), ("tasks", "tasks"), ("calendar", "calendar"), ("prayers", "prayer"), ("dhikr", "moon"), ("control", "sliders"), ("remind", "alarm"), ("weather", "sky"),
 ];
@@ -45,8 +45,26 @@ fn at<'a>(notch: &'a Value, path: &str) -> &'a Value {
     path.split('.').fold(notch, |v, k| &v[k])
 }
 
+/// Sets it. What is on the way and holds nothing (a word, a number) is begun again:
+/// indexing it would end the program.
 fn put(v: &mut Value, path: &str, value: Value) {
-    *path.split('.').fold(&mut v["notch"], |v, k| &mut v[k]) = value;
+    *["notch"].into_iter().chain(path.split('.')).fold(v, |v, k| {
+        if !v.is_object() {
+            *v = json!({});
+        }
+        &mut v[k]
+    }) = value;
+}
+
+/// One end of how long a reminder waits by chance. The two never cross: the one that is
+/// moved takes the other along.
+fn put_end(v: &mut Value, least: bool, n: f64) {
+    let (k, other) = if least { ("remind.least", "remind.most") } else { ("remind.most", "remind.least") };
+    put(v, k, whole(n));
+    let past = at(&v["notch"], other).as_f64().is_some_and(|o| if least { n > o } else { n < o });
+    if past {
+        put(v, other, whole(n));
+    }
 }
 
 /// The words of the page: under "o.", with `{0}` filled.
@@ -134,17 +152,16 @@ impl Panel {
         let back = h("button").class("ghost").text(ot(s, "back", "")).on_click(move || {
             let d = me.state.borrow().defaults["notch"].clone();
             me.change(|v| {
-                let n = &mut v["notch"];
                 if t2 == "pages" {
-                    n["order"] = d["order"].clone();
-                    n["hidden"] = json!([]);
+                    put(v, "order", d["order"].clone());
+                    put(v, "hidden", json!([]));
                 } else {
-                    n[&part] = d[&part].clone();
+                    put(v, &part, d[&part].clone());
                 }
                 if t2 == "look" {
-                    n["scale"] = d["scale"].clone();
-                    n["eyes"] = d["eyes"].clone();
-                    n["border"] = d["border"].clone();
+                    for k in ["scale", "eyes", "border"] {
+                        put(v, k, d[k].clone());
+                    }
                 }
             });
             me.toast("reset.done", false);
@@ -152,7 +169,7 @@ impl Panel {
         let mut head = h("div").class("tab-head").child(h("h3").text(ot(s, &tab, "")));
         if is_page {
             let (me, t3) = (self.clone(), tab.clone());
-            head = head.child(h("button").class("ghost").class_if("off", !s.on("notch")).attr("data-rows", "notch").text(ot(s, "show", "")).on_click(move || (me.act)("notch_open", json!({ "page": t3 }))));
+            head = head.child(h("button").class("ghost").class_if("off", !s.on("notch")).attr("data-rows", "notch").var("pointer-events", if s.on("notch") { "auto" } else { "none" }).text(ot(s, "show", "")).on_click(move || (me.act)("notch_open", json!({ "page": t3 }))));
         }
         let mut out = vec![head.child(back)];
         out.extend(self.notch_tab_body(s, c));
@@ -190,25 +207,33 @@ impl Panel {
             }
             let options = all.iter().map(|v| (js(v), words(v))).collect();
             let mut controls = more;
+            let me = self.clone();
             controls.push(self.select(options, &js(&now), move |v, o| {
                 let x = values.iter().find(|x| js(x) == o).cloned().unwrap_or_else(|| json!(o));
                 put(v, path, x);
+                // Another sound: the one that is heard is over.
+                if path == "prayer.sound" {
+                    (me.act)("sound_stop", Value::Null);
+                }
             }));
             self.row(&ot(s, path, ""), &noted(s, path), controls)
         };
         let ghost = |text: String| h("button").class("ghost").text(text);
         let minutes_of = |v: &Value| minutes(s, v);
-        let melody = |path: &'static str, more: &[&str], hidden: bool| {
+        let melody = |path: &'static str, volume: &'static str, more: &[&str], hidden: bool| {
             let mut values = vec!["none".to_string()];
             values.extend(RINGS.iter().map(|r| r.to_string()));
             values.extend(more.iter().map(|r| r.to_string()));
             let values = values.into_iter().map(Value::String).collect();
-            pick(path, values, &|v| ot(s, &format!("r.{}", js(v)), ""), vec![ghost(ot(s, "try_", "")).hidden_if(hidden)])
+            pick(path, values, &|v| ot(s, &format!("r.{}", js(v)), ""), {
+                let (me, heard) = (self.clone(), path == "prayer.sound" && s.busy.contains("sound"));
+                vec![ghost(ot(s, if heard { "prayer.stop" } else { "try_" }, "")).hidden_if(hidden).on_click(move || me.try_sound(path, volume))]
+            })
         };
         // Cards that show what they stand for.
         let cards = |path: &'static str, values: &[&str], draw: &dyn Fn(&str) -> Vec<El>, cls: &str| {
             let now = js(at(c, path));
-            h("div").class("picks").class(cls).class_if("off", !s.on("notch")).attr("data-rows", "notch").children(values.iter().map(|&v| {
+            h("div").class("picks").class(cls).class_if("off", !s.on("notch")).attr("data-rows", "notch").var("pointer-events", if s.on("notch") { "auto" } else { "none" }).children(values.iter().map(|&v| {
                 let (me, value) = (self.clone(), v.to_string());
                 h("button").class("pick").attr("value", v).class_if("on", now == v).attr("aria-pressed", if now == v { "true" } else { "false" })
                     .on_click(move || me.change(|s| put(s, path, Value::String(value.clone()))))
@@ -228,7 +253,7 @@ impl Panel {
                 })])
             }).collect::<Vec<El>>()
         };
-        let two = |kids: Vec<El>| h("div").class("rows").class("two").class_if("off", !s.on("notch")).attr("data-rows", "notch").children(kids);
+        let two = |kids: Vec<El>| h("div").class("rows").class("two").class_if("off", !s.on("notch")).attr("data-rows", "notch").var("pointer-events", if s.on("notch") { "auto" } else { "none" }).children(kids);
 
         match s.notch_tab.as_str() {
             "place" => {
@@ -238,14 +263,14 @@ impl Panel {
                     for (n, sc) in s.screens.iter().enumerate().filter(|(_, sc)| !sc.primary) {
                         where_.push((sc.name.clone(), format!("{} {}", s.t("screen"), n + 1)));
                     }
-                    rows.push(self.row(&ot(s, "monitor_", ""), "", vec![self.seg(where_, c["monitor"].as_str().unwrap_or(""), |v, m| v["notch"]["monitor"] = json!(m))]));
+                    rows.push(self.row(&ot(s, "monitor_", ""), "", vec![self.seg(where_, c["monitor"].as_str().unwrap_or(""), |v, m| put(v, "monitor", json!(m)))]));
                 }
                 rows.push(choice("open", strs(&["hover", "click"]), &words_of("open."), "open_"));
                 rows.push(n_flip("place.last"));
                 rows.push(n_flip("place.stay"));
                 rows.push(n_flip("place.icons"));
                 let me = self.clone();
-                rows.push(self.row(&ot(s, "place.x", ""), &noted(s, "place.x"), vec![ghost(ot(s, "place.x.do", "")).on_click(move || me.change(|v| v["notch"]["place"]["x"] = json!(0.5)))]));
+                rows.push(self.row(&ot(s, "place.x", ""), &noted(s, "place.x"), vec![ghost(ot(s, "place.x.do", "")).on_click(move || me.change(|v| put(v, "place.x", json!(0.5))))]));
                 rows.push(n_flip("place.locked"));
                 rows.push(choice("place.full", strs(&["hide", "stay"]), &words_of("full."), "place.full"));
                 rows.push(n_flip("place.thin"));
@@ -278,7 +303,7 @@ impl Panel {
                         self.row(&ot(s, "look.color", ""), &noted(s, "look.color"), vec![self.shades(s, &SHADES, at(c, "look.color").as_str().unwrap_or(""), &[("", "mine", "q.mine", None)], |v, col| put(v, "look.color", json!(col)))]),
                         number("look.fill", 30.0, 100.0, None),
                         n_flip("look.gloss"),
-                        self.row(&ot(s, "scale_", ""), &noted(s, "scale_"), vec![self.number(70.0, 160.0, c["scale"].as_f64().unwrap_or(100.0), |v, n| v["notch"]["scale"] = whole(n))]),
+                        self.row(&ot(s, "scale_", ""), &noted(s, "scale_"), vec![self.number(70.0, 160.0, c["scale"].as_f64().unwrap_or(100.0), |v, n| put(v, "scale", whole(n)))]),
                         number("look.thick", 26.0, 56.0, None),
                         n_flip("look.quick"),
                     ]),
@@ -287,14 +312,14 @@ impl Panel {
             "small" => {
                 let small = &c["small"];
                 let now = [small["left"].as_str().unwrap_or(""), small["middle"].as_str().unwrap_or(""), small["right"].as_str().unwrap_or("")].join(",");
-                let sets = h("div").class("picks").class("three").class_if("off", !s.on("notch")).attr("data-rows", "notch").children(SETS.iter().map(|set| {
+                let sets = h("div").class("picks").class("three").class_if("off", !s.on("notch")).attr("data-rows", "notch").var("pointer-events", if s.on("notch") { "auto" } else { "none" }).children(SETS.iter().map(|set| {
                     let me = self.clone();
                     let value = set.join(",");
                     let chosen = value == now;
                     let set = *set;
                     h("button").class("pick").attr("value", value).class_if("on", chosen).on_click(move || me.change(|v| {
                         for (k, x) in ["left", "middle", "right"].iter().zip(set) {
-                            v["notch"]["small"][*k] = json!(x);
+                            put(v, &format!("small.{k}"), json!(x));
                         }
                     })).child(notch_shape(s, &set))
                 }));
@@ -327,7 +352,7 @@ impl Panel {
                                 }
                                 let mut list = list.clone();
                                 list.swap(i, to as usize);
-                                me.change(|v| v["notch"]["order"] = json!(list));
+                                me.change(|v| put(v, "order", json!(list)));
                             })
                     };
                     let key = k.clone();
@@ -337,7 +362,7 @@ impl Panel {
                         if !on {
                             now.push(json!(key));
                         }
-                        v["notch"]["hidden"] = Value::Array(now);
+                        put(v, "hidden", Value::Array(now));
                     });
                     let pic = PAGES.iter().find(|p| p.0 == k).map_or("", |p| p.1);
                     h("div").class("row").child(h("div").class("mod-badge").html(&pc_icon(pic))).child(label(&ot(s, k, ""), "")).child(step(-1, "up")).child(step(1, "down")).child(toggle)
@@ -374,7 +399,7 @@ impl Panel {
                     }).collect()),
                     within(vec![self.row(&ot(s, "notice.news", ""), &noted(s, "notice.news"), vec![news]), n_flip("notice.newsText")]),
                     self.group(s, "o.notice.sounds"),
-                    within(vec![melody("notice.ring", &[], false), number("notice.volume", 0.0, 100.0, None)]),
+                    within(vec![melody("notice.ring", "notice.volume", &[], false), number("notice.volume", 0.0, 100.0, None)]),
                 ]
             }
             "keys" => vec![within(["open", "stay", "shelf", "control", "capture"].iter().map(|k| self.notch_key(s, k)).collect()), said("keys.foot")],
@@ -415,7 +440,7 @@ impl Panel {
                 if !file.is_empty() {
                     more.push("file");
                 }
-                let sound = melody("prayer.sound", &more, js(at(c, "prayer.sound")) == "none");
+                let sound = melody("prayer.sound", "prayer.volume", &more, js(at(c, "prayer.sound")) == "none");
                 let mut file_row = Vec::new();
                 if !name.is_empty() {
                     let me = self.clone();
@@ -423,8 +448,8 @@ impl Panel {
                         let d = me.state.borrow().defaults["notch"]["prayer"]["sound"].as_str().unwrap_or("bells").to_string();
                         me.change(|v| {
                             let now = v["notch"]["prayer"]["sound"].as_str().unwrap_or("").to_string();
-                            v["notch"]["prayer"]["file"] = json!("");
-                            v["notch"]["prayer"]["sound"] = json!(if now == "file" { if d == "file" { "bells".to_string() } else { d.clone() } } else { now });
+                            put(v, "prayer.file", json!(""));
+                            put(v, "prayer.sound", json!(if now == "file" { if d == "file" { "bells".to_string() } else { d.clone() } } else { now }));
                         });
                     }));
                 }
@@ -433,8 +458,8 @@ impl Panel {
                     if let Ok(Value::String(got)) = r {
                         if !got.is_empty() {
                             me.change(|v| {
-                                v["notch"]["prayer"]["file"] = Value::String(got);
-                                v["notch"]["prayer"]["sound"] = json!("file");
+                                put(v, "prayer.file", Value::String(got));
+                                put(v, "prayer.sound", json!("file"));
                             });
                         }
                     }
@@ -460,6 +485,7 @@ impl Panel {
                     h("div").class("rows").child(self.row(&ot(s, "prayer.times", ""), &noted(s, "prayer.times"), vec![ghost(ot(s, "prayer.go", "")).on_click(move || {
                         me.state.borrow_mut().desk_item = "prayers".into();
                         me.show("desk");
+                        crate::dom::show_soon("reckon");
                     })])),
                 ]
             }
@@ -485,7 +511,18 @@ impl Panel {
                     within(vec![self.row(&ot(s, "dhikr.own", ""), &noted(s, "dhikr.own"), vec![]), lines]),
                 ]
             }
-            "remind" => vec![within(vec![pick("remind.every", nums(&[5, 10, 15, 30, 60, 120, 240]), &minutes_of, vec![]), n_flip("remind.again")])],
+            "remind" => {
+                let mut rows = vec![choice("remind.random", vec![json!(false), json!(true)], &words_of("rh."), "remind.how")];
+                if at(c, "remind.random").as_bool().unwrap_or(false) {
+                    for (path, least) in [("remind.least", true), ("remind.most", false)] {
+                        rows.push(self.row(&ot(s, path, ""), &ot(s, "u_min", ""), vec![self.number(1.0, 240.0, at(c, path).as_f64().unwrap_or(1.0), move |v, n| put_end(v, least, n))]));
+                    }
+                } else {
+                    rows.push(pick("remind.every", nums(&[5, 10, 15, 30, 60, 120, 240]), &minutes_of, vec![]));
+                }
+                rows.push(n_flip("remind.again"));
+                vec![within(rows)]
+            }
             "weather" => {
                 let every = |v: &Value| if v.as_f64().unwrap_or(0.0) != 0.0 { minutes(s, v) } else { ot(s, "every.0", "") };
                 let me = self.clone();
@@ -534,7 +571,7 @@ impl Panel {
                     _ => None,
                 };
                 let (ctrl, alt, shift, win) = (held(0x11), held(0x12), held(0x10), held(0x5B) || held(0x5C));
-                if let Some(key) = key.filter(|k| ctrl || alt || win || k.starts_with('F')) {
+                if let Some(key) = key.filter(|k| ctrl || alt || win || (k.len() > 1 && k.starts_with('F'))) {
                     let all: Vec<&str> = [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (win, "Win")].iter().filter(|x| x.0).map(|x| x.1).chain(std::iter::once(key.as_str())).collect();
                     let now = all.join("+");
                     self.change(|v| put(v, path, Value::String(now)));
@@ -622,4 +659,165 @@ fn notch_shape(s: &State, places: &[&str]) -> El {
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+impl Panel {
+    /// The button beside a sound: hears it, or stops the recording that is heard.
+    fn try_sound(&self, path: &str, volume: &str) {
+        let (kind, loud, heard) = {
+            let s = self.state.borrow();
+            let c = &s.settings["notch"];
+            (js(at(c, path)), at(c, volume).as_f64().unwrap_or(0.0).clamp(0.0, 100.0) as u64, s.busy.contains("sound"))
+        };
+        let recording = !RINGS.contains(&kind.as_str());
+        if path == "prayer.sound" && heard {
+            return (self.act)("sound_stop", Value::Null);
+        }
+        if recording {
+            self.state.borrow_mut().busy.insert("sound".into());
+            self.dirty.set(true);
+        }
+        self.ask("sound_try", json!({ "kind": kind, "volume": loud }), move |me, _| {
+            if recording {
+                me.state.borrow_mut().busy.remove("sound");
+                me.dirty.set(true);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sound_is_tried_and_stopped() {
+        let mut panel = window("notch", json!("as it is"));
+        let asked: std::rc::Rc<std::cell::RefCell<Vec<(String, Value, Option<crate::program::Answer>)>>> = Default::default();
+        let (a, b) = (asked.clone(), asked.clone());
+        panel.asked = std::rc::Rc::new(move |n, v, then| a.borrow_mut().push((n.into(), v, Some(then))));
+        panel.act = std::rc::Rc::new(move |n, v| b.borrow_mut().push((n.into(), v, None)));
+        // The recording: heard until its answer comes, and its button stops it.
+        panel.try_sound("prayer.sound", "prayer.volume");
+        assert_eq!(asked.borrow()[0].1["kind"], "falah");
+        assert!(panel.state.borrow().busy.contains("sound"));
+        panel.try_sound("prayer.sound", "prayer.volume");
+        assert_eq!(asked.borrow()[1].0, "sound_stop");
+        let then = asked.borrow_mut()[0].2.take().unwrap();
+        then(&panel, Ok(json!(false)));
+        assert!(!panel.state.borrow().busy.contains("sound"));
+        // A melody is over at once.
+        panel.try_sound("notice.ring", "notice.volume");
+        assert_eq!(asked.borrow()[2].0, "sound_try");
+        assert!(!panel.state.borrow().busy.contains("sound"));
+    }
+
+    /// A window with the words and the first settings of the program, one part of them changed.
+    pub(crate) fn window(part: &str, to: Value) -> Panel {
+        let read = |f: &str| std::fs::read_to_string(format!("{}/../{f}", env!("CARGO_MANIFEST_DIR"))).expect(f);
+        let js: Vec<String> = ["ui/app.js", "ui/words.js", "ui/panel-notch.js", "ui/panel-mishmish.js", "ui/desk/looks.js", "ui/desk/prayer.js"].iter().map(|f| read(f)).collect();
+        let sources: Vec<&str> = js.iter().map(String::as_str).collect();
+        let defaults: Value = serde_json::from_str(&read("defaults.json")).expect("defaults");
+        let mut settings = defaults.clone();
+        settings["lang"] = json!("en");
+        if to != json!("as it is") {
+            settings[part] = to;
+        }
+        let panel = Panel::new(settings, String::new());
+        {
+            let mut s = panel.state.borrow_mut();
+            s.words = std::rc::Rc::new(crate::words::Words::from_js(&sources));
+            s.defaults = defaults;
+        }
+        panel
+    }
+
+    /// What a hand or an old version may have left in a part of the settings: the part itself,
+    /// or everything in it.
+    pub(crate) fn odd(part: &Value) -> Vec<Value> {
+        let kinds = [Value::Null, json!(true), json!(-7), json!(1e300), json!(u64::MAX), json!(""), json!("é"), json!([]), json!([1, null, "x", {}]), json!({})];
+        let mut all = kinds.to_vec();
+        for k in &kinds {
+            let mut one = part.clone();
+            let deeper: Vec<String> = one.as_object().unwrap().keys().cloned().collect();
+            for name in deeper {
+                match one[&name].as_object_mut() {
+                    Some(o) => o.values_mut().for_each(|v| *v = k.clone()),
+                    None => one[&name] = k.clone(),
+                }
+            }
+            all.push(one);
+            all.push(Value::Object(part.as_object().unwrap().keys().map(|n| (n.clone(), k.clone())).collect()));
+        }
+        all
+    }
+
+    /// Presses all that can be pressed in it.
+    pub(crate) fn press(el: &El) {
+        use crate::dom::Event;
+        let does: [(&Option<crate::dom::Handler>, &[Event]); 5] = [
+            (&el.on_click, &[Event::Click]),
+            (&el.on_change, &[Event::Change(true), Event::Change(false), Event::Pick(String::new()), Event::Pick("7".into()), Event::Input(f64::NAN)]),
+            (&el.on_input, &[Event::Input(0.0), Event::Input(1e300), Event::Input(f64::NAN)]),
+            (&el.on_edit, &[Event::Edit("é".into())]),
+            (&el.on_commit, &[Event::Commit(String::new()), Event::Commit("é".into())]),
+        ];
+        for (on, events) in does {
+            if let Some(on) = on {
+                events.iter().for_each(|e| on(e));
+            }
+        }
+        el.kids.iter().for_each(press);
+    }
+
+    pub(crate) fn words(el: &El) -> String {
+        el.text.clone().unwrap_or_default() + &el.kids.iter().map(words).collect::<Vec<_>>().join("|")
+    }
+
+    fn page(p: &Panel, tab: &str) -> El {
+        p.state.borrow_mut().notch_tab = tab.into();
+        p.notch(h("div"), &p.state.borrow())
+    }
+
+    #[test]
+    fn odd_settings_end_nothing() {
+        let part = window("notch", json!("as it is")).state.borrow().settings["notch"].clone();
+        for to in odd(&part) {
+            for (tab, _) in TABS {
+                let p = window_of(&to);
+                press(&page(&p, tab));
+                page(&p, tab);
+            }
+        }
+    }
+
+    fn window_of(to: &Value) -> Panel {
+        window("notch", to.clone())
+    }
+
+    #[test]
+    fn least_and_most_never_cross() {
+        let mut v = json!({ "notch": { "remind": { "least": 20, "most": 60 } } });
+        put_end(&mut v, true, 90.0);
+        assert_eq!(v["notch"]["remind"], json!({ "least": 90, "most": 90 }));
+        put_end(&mut v, false, 5.0);
+        assert_eq!(v["notch"]["remind"], json!({ "least": 5, "most": 5 }));
+        put_end(&mut v, false, 30.0);
+        assert_eq!(v["notch"]["remind"], json!({ "least": 5, "most": 30 }));
+        let mut v = json!({ "notch": 3 });
+        put_end(&mut v, true, 9.0);
+        assert_eq!(v["notch"]["remind"]["least"], json!(9));
+    }
+
+    #[test]
+    fn a_reminder_is_fixed_or_by_chance() {
+        let p = window("notch", json!("as it is"));
+        let mut told = Vec::new();
+        for random in [false, true] {
+            p.state.borrow_mut().settings["notch"]["remind"]["random"] = json!(random);
+            let w = words(&page(&p, "remind"));
+            told.push((w.contains("Shortest time"), w.contains("Longest time"), w.contains("Usual time of a new reminder")));
+        }
+        assert_eq!(told, [(false, false, true), (true, true, false)]);
+    }
 }

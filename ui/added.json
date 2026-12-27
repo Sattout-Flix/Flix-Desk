@@ -1,0 +1,10 @@
+{
+  "2.15.0": [
+    { "id": "desk.joined", "at": "desk:verse", "row": "k.joined" },
+    { "id": "notch.remind.random", "at": "notch:remind", "row": "o.remind.how" },
+    { "id": "mishmish.saves", "at": "mishmish:does", "row": "m.saves" },
+    { "id": "mishmish.pen", "at": "mishmish:does", "row": "m.pen" },
+    { "id": "mishmish.own", "at": "mishmish:does", "row": "m.own.stays" },
+    { "id": "mishmish.bring", "at": "mishmish:does", "row": "m.does.bring" }
+  ]
+}

@@ -416,7 +416,7 @@ const build = {
           btn('look.open', () => invoke('look_open').then(async ok => { if (ok) { await load(); render(); toast(t('look.opened')); } }).catch(fail))),
         act('backup', btn('backup.save', () => invoke('export').then(ok => ok && toast(t('backup.saved'))).catch(fail)),
           btn('backup.load', () => invoke('import').then(async ok => { if (ok) { await load(); render(); toast(t('backup.loaded')); } }).catch(fail))),
-        act('all', sure('reset', () => { S = { ...copy(D), lang: S.lang, updates: S.updates, seen: S.seen, desk: { ...copy(D.desk), place: S.desk.place } }; changed(true); render(); toast(t('reset.done')); })),
+        act('all', sure('reset', () => { S = { ...copy(D), lang: S.lang, updates: S.updates, seen: S.seen, visited: S.visited, desk: { ...copy(D.desk), place: S.desk.place } }; changed(true); render(); toast(t('reset.done')); })),
         act('quit', btn('quit.do', () => invoke('stop'))),
         installed ? act('remove', btn('remove.do', () => invoke('uninstall').catch(fail), 'danger')) : ''),
     ];
@@ -561,6 +561,7 @@ function show(id) {
   $('#title').textContent = t(id);
   $('#' + id).scrollTop = 0;
   if (id === 'mishmish') friendAsk();
+  dots();
 }
 /// Drawn again, whoever reads it stays at the same place.
 function again(draw) {
@@ -677,4 +678,4 @@ updateListen();
 let touchedAt = 0;
 for (const e of ['pointermove', 'keydown', 'focus']) addEventListener(e, () => touchedAt = performance.now(), { passive: true });
 setInterval(() => { if (page === 'home' && document.hasFocus() && performance.now() - touchedAt < 15e3 && !$('.news')) $('.beam span').style.offsetDistance = performance.now() / 140 % 100 + '%'; }, 1000 / 20);
-Promise.all([load(), invoke('wide').then(window.wide)]).then(async () => { states = await invoke('status'); render(); go(location.hash.slice(1)); setInterval(poll, 1000); news(); }).catch(fail);
+Promise.all([load(), invoke('wide').then(window.wide), addedRead()]).then(async () => { states = await invoke('status'); render(); go(location.hash.slice(1)); setInterval(poll, 1000); news(); }).catch(fail);

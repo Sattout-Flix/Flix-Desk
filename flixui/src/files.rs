@@ -9,7 +9,7 @@ use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{HWND, POINT, POINTL};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows_sys::Win32::UI::Shell::DragQueryFileW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_APP};
 
@@ -66,14 +66,26 @@ extern "system" {
     fn ReleaseStgMedium(medium: *mut Medium);
 }
 
-/// The window takes files dropped on it.
-pub(crate) fn register(window: HWND) {
+/// OLE begun on this thread, ended when it goes: after the window did.
+pub(crate) struct Ole(bool);
+
+impl Drop for Ole {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { OleUninitialize() };
+        }
+    }
+}
+
+/// The window takes files dropped on it, while OLE is there.
+pub(crate) fn register(window: HWND) -> Ole {
     unsafe {
-        OleInitialize(std::ptr::null());
+        let ole = Ole(OleInitialize(std::ptr::null()) >= 0);
         let target = Box::into_raw(Box::new(Target { vtbl: &VTBL, refs: Cell::new(1), window, files: Cell::new(false) }));
         RegisterDragDrop(window, target.cast());
         // OLE keeps its own hold on it while the window takes files.
         release(target);
+        ole
     }
 }
 
@@ -130,6 +142,10 @@ unsafe fn paths(data: *mut c_void) -> Vec<String> {
     let get: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut Medium) -> HRESULT = std::mem::transmute(*vtbl.add(3));
     let mut medium: Medium = std::mem::zeroed();
     if get(data, &format(), &mut medium) < 0 {
+        return Vec::new();
+    }
+    if medium.tymed != TYMED_HGLOBAL as u32 || medium.handle.is_null() {
+        ReleaseStgMedium(&mut medium);
         return Vec::new();
     }
     let hdrop = medium.handle;

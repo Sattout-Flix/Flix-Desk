@@ -3,6 +3,7 @@
 //!   home                         opens the window
 //!   home --shot out.png W H S    draws it W × H at scale S into a picture
 //!        [--beam P] [--lit X Y]  with the light that far around, the rim lit there
+//!   home --help                  tells all it does
 use flixui::dom::El;
 use flixui::app::Drawn;
 use flixui::host::{self, Page};
@@ -65,9 +66,103 @@ fn wardrobe() -> Value {
     serde_json::json!({ "pieces": mishmish::clothes::wardrobe(), "outfits": outfits })
 }
 
+const USAGE: &str = "home [--page PAGE]                opens the window on a page (home, desk, dock, notch, ...)
+home --open N                     opens and closes the window N times, and tells what stays
+home --shot OUT.png W H S         a picture of a page, W x H pixels at scale S (1 = 100 %)
+     [--do STEPS]                 after these steps: move:X,Y press release wheel:N key:CODE shift:CODE wait:MS focus
+     [--beam P] [--lit X Y] [--dump NAME] [--rects OUT] [--moves] [--profile]
+home --CHECK W H S                does what a person does, and tells what it finds, as: home --hovers 1220 840 1
+     any page:  hovers keeptest layertest herotest newstest asktest filestest
+     its own:   dragtest (dock)  keytest (notch)  citytest droppertest pickertest (desk)
+                typetest slide (taskbar)  popuptest (dock); --page for another
+     to look:   scrolltime; bench needs W H S N
+     the settings are those of FLIX_SETTINGS (a file), else of the installed program; only read";
+
+/// Tells what is wrong, and ends.
+fn stop(why: &str) -> ! {
+    eprintln!("{why}\n\n{USAGE}");
+    std::process::exit(2)
+}
+
+/// The window opened and closed `n` times, each on a thread of its own as the program opens
+/// it, and what stays of it each time.
+fn open_often(n: usize) {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetGuiResources(process: *mut std::ffi::c_void, what: u32) -> u32;
+    }
+    let settings = settings();
+    let sources = || std::fs::read_dir(ui()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|f| f.ends_with(".js"));
+    for turn in 1..=n {
+        let all = serde_json::json!({ "settings": settings, "defaults": {}, "version": "0" });
+        let program = flixui::app::Program {
+            read: std::sync::Arc::new(|path: &str| std::fs::read(ui().join(path)).ok()),
+            scripts: sources().chain(["desk/looks.js", "desk/prayer.js", "control/icons.js"].map(String::from)).collect(),
+            ask: std::sync::Arc::new(move |name: &str, _: Value, reply: flixui::app::Reply| reply(match name {
+                "load" => Ok(all.clone()),
+                "friend_wardrobe" => Ok(wardrobe()),
+                "save" => Err("not here".into()),
+                _ => Ok(Value::Null),
+            })),
+            friend: std::sync::Arc::new(|looks: &[Value], _, _, _| looks.iter().map(|_| Vec::new()).collect()),
+            dock: std::sync::Arc::new(|_: &Value| None),
+            pictures: Default::default(),
+            page: ["", "desk", "notch", "dock"][turn % 4].into(),
+        };
+        let window = std::thread::spawn(move || flixui::app::open(program, Default::default()));
+        let since = std::time::Instant::now();
+        while host::window().is_null() && !window.is_finished() && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let shown = since.elapsed();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        unsafe { PostMessageW(host::window(), WM_CLOSE, 0, 0) };
+        let opened = window.join().is_ok_and(|o| o);
+        let (mut handles, process) = (0, unsafe { GetCurrentProcess() });
+        unsafe { GetProcessHandleCount(process, &mut handles) };
+        println!("{turn:3}: opened {opened} in {} ms; {handles} handles, {} GDI, {} USER", shown.as_millis(), unsafe { GetGuiResources(process, 0) }, unsafe { GetGuiResources(process, 1) });
+    }
+    // Long enough to be measured from outside.
+    std::thread::sleep(std::time::Duration::from_secs(std::env::var("FLIXUI_STAY").ok().and_then(|s| s.parse().ok()).unwrap_or(0)));
+}
+
+/// The program's settings, or a copy kept to compare with (FLIX_SETTINGS); only read.
+fn settings() -> Value {
+    let file = std::env::var("FLIX_SETTINGS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("GlassBar\\settings.json"));
+    match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())) {
+        Ok(settings) => settings,
+        Err(e) => stop(&format!("settings: {}: {e}", file.display())),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let arg = |name: &str, n: usize| args.iter().position(|a| a == name).map(|i| args[i + 1..i + 1 + n].to_vec());
+    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "/?")) {
+        println!("{USAGE}");
+        return;
+    }
+    let arg = |name: &str, n: usize| {
+        let i = args.iter().position(|a| a == name)?;
+        let given: Vec<String> = args[i + 1..].iter().take(n).cloned().collect();
+        // Sizes, last: a mistake in them is told, not a panic later.
+        let sizes = match (name, n) {
+            ("--shot", _) => given.get(1..).unwrap_or_default(),
+            (_, 3 | 4) => &given[..],
+            _ => &[],
+        };
+        if given.len() < n || sizes.iter().any(|v| !v.parse::<f32>().is_ok_and(|v| v > 0.0)) {
+            stop(&format!("{name} needs {n} values{}", if sizes.is_empty() { "" } else { ", its sizes as numbers: 1220 840 1" }));
+        }
+        Some(given)
+    };
+    if let Some(n) = arg("--open", 1) {
+        return open_often(n[0].parse().unwrap_or(1));
+    }
+    // A check of one kind of thing is on a page that has it, unless it is told another.
+    let needs = [("--dragtest", "dock", ""), ("--keytest", "notch", "keys"), ("--citytest", "desk", "prayers"), ("--droppertest", "desk", "clock"), ("--pickertest", "desk", "clock"), ("--typetest", "taskbar", ""), ("--slide", "taskbar", ""), ("--popuptest", "dock", "")];
+    let needed = needs.iter().find(|n| args.iter().any(|a| a == n.0)).filter(|_| arg("--page", 1).is_none());
 
     let sheet = ["desk/looks.css", "eyes.css", "style.css", "panel-start.css"].iter().map(|f| std::fs::read_to_string(ui().join(f)).unwrap_or_default()).collect::<Vec<_>>().join("\n")
         // Rules to try, laid over the page's own (FLIX_CSS).
@@ -80,9 +175,7 @@ fn main() {
         ("Archivo", include_bytes!("../../ui/fonts/Bold.ttf")),
         ("ArchivoBlack", include_bytes!("../../ui/fonts/ItalicBlack.ttf")),
     ];
-    // The program's settings, or a copy kept to compare with (FLIX_SETTINGS); only read.
-    let file = std::env::var("FLIX_SETTINGS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("GlassBar\\settings.json"));
-    let settings: Value = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+    let settings = settings();
     let version = std::fs::read_to_string(ui().join("../Cargo.toml")).ok().and_then(|c| c.lines().find(|l| l.starts_with("version")).map(|l| l.split('"').nth(1).unwrap_or("").to_string())).unwrap_or_default();
 
     // Mishmish's pictures: drawn on the side while the window is open, at once for a picture to compare.
@@ -102,7 +195,17 @@ fn main() {
                     return None;
                 }
                 let kept = drawn_load.lock().unwrap().ready.get(src).cloned();
-                kept.or_else(|| friend_picture(&serde_json::from_str(&src[7..]).ok()?))
+                let png = kept.or_else(|| friend_picture(&serde_json::from_str(&src[7..]).ok()?));
+                // Kept with what was asked, for the browser to show the same ones (FLIXUI_FRIEND_KEEP, a folder).
+                if let (Some(dir), Some(png)) = (std::env::var_os("FLIXUI_FRIEND_KEEP").map(PathBuf::from), &png) {
+                    use std::hash::{Hash, Hasher};
+                    let mut key = std::collections::hash_map::DefaultHasher::new();
+                    src.hash(&mut key);
+                    let name = dir.join(format!("{:016x}", key.finish()));
+                    let _ = std::fs::write(name.with_extension("json"), &src[7..]);
+                    let _ = std::fs::write(name.with_extension("png"), png);
+                }
+                png
             }
             _ => std::fs::read(ui().join(src)).ok(),
         }
@@ -150,6 +253,14 @@ fn main() {
         if let Some(p) = arg("--page", 1) {
             s.page = p[0].clone();
         }
+        if let Some((_, page, part)) = needed {
+            s.page = page.to_string();
+            match *page {
+                "desk" => s.desk_item = part.to_string(),
+                "notch" => s.notch_tab = part.to_string(),
+                _ => {}
+            }
+        }
         // What opens under its line, open (FLIXUI_DETAILS, keys by commas, as adv.start).
         if let Ok(k) = std::env::var("FLIXUI_DETAILS") {
             s.open.extend(k.split(',').map(String::from));
@@ -157,6 +268,10 @@ fn main() {
         // Which piece of the desktop is shown (FLIXUI_DESK), as a click on its card does.
         if let Ok(k) = std::env::var("FLIXUI_DESK") {
             s.desk_item = k;
+        }
+        // The screens, as `load` tells them (FLIXUI_SCREENS, as JSON).
+        if let Some(Value::Array(all)) = std::env::var("FLIXUI_SCREENS").ok().and_then(|k| serde_json::from_str(&k).ok()) {
+            s.screens = all.iter().map(|x| flixui::panel::Screen { name: x["name"].as_str().unwrap_or("").into(), primary: x["primary"].as_bool().unwrap_or(false), width: x["width"].as_i64().unwrap_or(0), height: x["height"].as_i64().unwrap_or(0) }).collect();
         }
         // Which icon of the dock is open (FLIXUI_DOCK), as a click on it does.
         if let Some(i) = std::env::var("FLIXUI_DOCK").ok().and_then(|v| v.parse().ok()) {
@@ -171,6 +286,10 @@ fn main() {
             s.friend_tab = k;
         }
         s.wardrobe = wardrobe();
+        // More screens than one (FLIXUI_SCREENS, how many), for the rows that choose among them.
+        if let Some(screens) = std::env::var("FLIXUI_SCREENS").ok().and_then(|n| n.parse::<usize>().ok()) {
+            s.screens = (1..=screens).map(|n| flixui::panel::Screen { name: format!(r"\\.\DISPLAY{n}"), primary: n == 1, width: 2560, height: 1440 }).collect();
+        }
         // How Mishmish is, as friend_state tells it (FLIXUI_FRIEND_NOW, as JSON).
         if let Some(now) = std::env::var("FLIXUI_FRIEND_NOW").ok().and_then(|k| serde_json::from_str(&k).ok()) {
             s.friend_now = now;
@@ -198,6 +317,21 @@ fn main() {
             s.lit = Some((l[0].parse().unwrap_or(0.0), l[1].parse().unwrap_or(0.0)));
         }
     }
+    // What load gives and how each part does, as the program tells them (FLIXUI_LOAD, FLIXUI_STATUS: files of JSON).
+    let told = |name: &str| std::env::var(name).ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    if let Some(more) = told("FLIXUI_LOAD") {
+        let mut all = {
+            let s = panel.state.borrow();
+            serde_json::json!({ "settings": s.settings, "defaults": s.defaults, "autostart": s.autostart, "installed": s.installed, "version": s.version })
+        };
+        for (k, v) in more.as_object().into_iter().flatten() {
+            all[k] = v.clone();
+        }
+        panel.loaded(&all);
+    }
+    if let Some(now) = told("FLIXUI_STATUS") {
+        panel.status(&now);
+    }
     // What is new, open over the window (FLIXUI_NEWS: "asked" as About asks it, else as after an update).
     if let Ok(how) = std::env::var("FLIXUI_NEWS") {
         let v = panel.state.borrow().version.clone();
@@ -214,7 +348,7 @@ fn main() {
         scene.set(panel.render());
         scene.settle();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         scene.take_damage();
@@ -280,7 +414,7 @@ fn main() {
             let e = &scene.tree.nodes[i].el;
             println!("  {}{}", e.tag, e.classes.iter().map(|c| format!(".{c}")).collect::<String>());
         }
-        let mut whole = host::canvas_for(w, h).expect("surface");
+        let mut whole = scene.canvas(w, h).expect("surface");
         whole.canvas().clear(ground);
         scene.set_keeping(false);
         scene.paint(whole.canvas());
@@ -312,7 +446,7 @@ fn main() {
             scene.take_damage();
         }
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         scene.take_damage();
@@ -414,7 +548,7 @@ fn main() {
         let anew: Vec<(usize, skia_safe::Rect, skia_safe::Rect)> = scene.boxes.items.iter().map(|i| (i.node, i.exact, i.rect)).collect();
         let off = places.iter().zip(&anew).filter(|(a, b)| a.0 != b.0 || a.2 != b.2 || (a.1.left - b.1.left).abs() > 1e-3 || (a.1.top - b.1.top).abs() > 1e-3 || (a.1.width() - b.1.width()).abs() > 1e-3 || (a.1.height() - b.1.height()).abs() > 1e-3).count();
         println!("laid out anew: {} of {} boxes ({} before) elsewhere", off, anew.len(), places.len());
-        let mut whole = host::canvas_for(w, h).expect("surface");
+        let mut whole = scene.canvas(w, h).expect("surface");
         whole.canvas().clear(ground);
         scene.set_keeping(false);
         scene.paint(whole.canvas());
@@ -434,7 +568,7 @@ fn main() {
         scene.settle();
         scene.take_damage();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         let mut px = Vec::new();
@@ -449,7 +583,7 @@ fn main() {
             }
             let damage = scene.take_damage();
             scene.paint_parts_then(surface.canvas(), &damage, ground, |c, part| host::canvas_pixels_in(c, &mut px, w, h, part));
-            let mut fresh_s = host::canvas_for(w, h).expect("surface");
+            let mut fresh_s = scene.canvas(w, h).expect("surface");
             fresh_s.canvas().clear(ground);
             scene.paint(fresh_s.canvas());
             let mut fresh = Vec::new();
@@ -472,7 +606,7 @@ fn main() {
                 std::fs::write(PathBuf::from(dir).join(file), shown.encode(None, EncodedImageFormat::PNG, None).expect("png").as_bytes()).expect("write");
             }
         };
-        let mid = |scene: &Scene, i: usize| { let r = scene.on_screen(scene.boxes.of[&icons(scene)[i]]); (r.center_x(), r.center_y()) };
+        let mid = |scene: &Scene, i: usize| { let r = scene.on_screen(scene.boxes.of[icons(scene).get(i).unwrap_or_else(|| stop("the page has not that many dock icons: --page dock, with icons in the settings"))]); (r.center_x(), r.center_y()) };
         check(&mut scene, &panel, "as it is", None);
         let a = mid(&scene, 0);
         scene.pressed(a.0, a.1);
@@ -526,7 +660,7 @@ fn main() {
         scene.settle();
         scene.take_damage();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         let mut px = Vec::new();
@@ -548,13 +682,13 @@ fn main() {
             }
             let damage = scene.take_damage();
             scene.paint_parts_then(surface.canvas(), &damage, ground, |c, part| host::canvas_pixels_in(c, &mut px, w, h, part));
-            let mut fresh_s = host::canvas_for(w, h).expect("surface");
+            let mut fresh_s = scene.canvas(w, h).expect("surface");
             fresh_s.canvas().clear(ground);
             scene.paint(fresh_s.canvas());
             let mut fresh = Vec::new();
             host::screen_pixels(&mut fresh_s, &mut fresh);
             let bad = px.chunks(4).zip(fresh.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 2)).count();
-            let b = boxes(scene)[0];
+            let b = *boxes(scene).first().unwrap_or_else(|| stop("no box for keys on this page: --page notch, FLIXUI_NOTCH=keys, Notchi on in the settings"));
             let wait = scene.tree.nodes[b].el.classes.iter().any(|c| c == "wait");
             println!("{name:<28} box {:<14} wait {wait:<5} notch.keys.open {} {bad} px differ", format!("{:?}", words(scene, b)), panel.state.borrow().settings["notch"]["keys"]["open"]);
             if let (Some(dir), Some(file)) = (&save_in, save) {
@@ -612,7 +746,7 @@ fn main() {
         }
         scene.take_damage();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         let mut px = Vec::new();
@@ -628,7 +762,7 @@ fn main() {
             }
             out
         };
-        let input = |scene: &Scene| scene.tree.nodes.iter().position(|n| n.el.tag == "input" && scene.tree.nodes[n.parent.unwrap_or(0)].el.classes.iter().any(|c| c == "city")).expect("city field");
+        let input = |scene: &Scene| scene.tree.nodes.iter().position(|n| n.el.tag == "input" && scene.tree.nodes[n.parent.unwrap_or(0)].el.classes.iter().any(|c| c == "city")).unwrap_or_else(|| stop("no field for a city on this page: --page desk, FLIXUI_DESK=prayers, the prayers on in the settings"));
         let say = |scene: &Scene, panel: &Panel| {
             let options = scene.tree.nodes.iter().position(|n| has(&n.el, "options")).expect("options");
             let shown = scene.tree.nodes[options].el.get("hidden").is_none();
@@ -643,7 +777,7 @@ fn main() {
             }
             let damage = scene.take_damage();
             scene.paint_parts_then(surface.canvas(), &damage, ground, |c, part| host::canvas_pixels_in(c, &mut px, w, h, part));
-            let mut fresh_s = host::canvas_for(w, h).expect("surface");
+            let mut fresh_s = scene.canvas(w, h).expect("surface");
             fresh_s.canvas().clear(ground);
             scene.paint(fresh_s.canvas());
             let mut fresh = Vec::new();
@@ -733,7 +867,7 @@ fn main() {
         }
         scene.take_damage();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         let mut px = Vec::new();
@@ -745,7 +879,7 @@ fn main() {
         let value = |panel: &Panel| if setting.is_empty() { String::new() } else { setting.split('.').fold(panel.state.borrow().settings.clone(), |v, k| v[k].clone()).to_string() };
         let fields = |scene: &Scene| -> Vec<usize> { scene.tree.nodes.iter().enumerate().filter(|(k, n)| (n.el.tag == "textarea" || n.el.tag == "input" && matches!(n.el.get("type"), None | Some("text" | "number"))) && scene.boxes.of.contains_key(k)).map(|(k, _)| k).collect() };
         let field = |scene: &Scene| -> (skia_safe::Rect, String) {
-            let n = fields(scene)[which];
+            let n = *fields(scene).get(which).unwrap_or_else(|| stop("no such field on this page: --page for another, FLIXUI_FIELD for which"));
             let shown = scene.tree.nodes[n].kids.iter().find(|&&k| scene.tree.nodes[k].el.get("pseudo") == Some("-internal-inner-editor")).map(|&k| scene.tree.nodes[k].kids.iter().filter_map(|&t| scene.tree.nodes[t].el.text.clone()).collect::<String>()).unwrap_or_default();
             (scene.on_screen(scene.boxes.of[&n]), shown)
         };
@@ -780,7 +914,7 @@ fn main() {
             }
             let damage = scene.take_damage();
             scene.paint_parts_then(surface.canvas(), &damage, ground, |c, part| host::canvas_pixels_in(c, &mut px, w, h, part));
-            let mut fresh_s = host::canvas_for(w, h).expect("surface");
+            let mut fresh_s = scene.canvas(w, h).expect("surface");
             fresh_s.canvas().clear(ground);
             scene.paint(fresh_s.canvas());
             let mut fresh = Vec::new();
@@ -1136,7 +1270,7 @@ fn main() {
             scene.released(r.center_x(), r.center_y());
         };
         for (name, told) in [("taken #29abcc", Some([0x29u8, 0xab, 0xcc])), ("given up (Escape)", None)] {
-            let b = find(&scene, "color", which).expect("color button");
+            let b = find(&scene, "color", which).unwrap_or_else(|| stop("no color button on this page: --page desk"));
             click(&mut scene, b);
             show(&mut scene, &panel, "card opened");
             let drop = find(&scene, "pk-drop", 0).expect("dropper button");
@@ -1162,7 +1296,7 @@ fn main() {
         scene.settle();
         scene.take_damage();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         let mut px = Vec::new();
@@ -1172,7 +1306,7 @@ fn main() {
         let value = |panel: &Panel| setting.split('.').fold(panel.state.borrow().settings.clone(), |v, k| v[k].clone()).to_string();
         let find = |scene: &Scene, test: &dyn Fn(&flixui::dom::El) -> bool, nth: usize| -> skia_safe::Rect {
             let all: Vec<usize> = scene.tree.nodes.iter().enumerate().filter(|(k, n)| test(&n.el) && scene.boxes.of.contains_key(k)).map(|(k, _)| k).collect();
-            scene.on_screen(scene.boxes.of[&all[nth]])
+            scene.on_screen(scene.boxes.of[all.get(nth).unwrap_or_else(|| stop("no color button on this page, or no card: --page desk"))])
         };
         let button = |scene: &Scene| find(scene, &|e| e.tag == "button" && e.classes.iter().any(|c| c == "color"), which);
         let class = |name: &'static str| move |e: &flixui::dom::El| e.classes.iter().any(|c| c == name);
@@ -1190,7 +1324,7 @@ fn main() {
             }
             let damage = scene.take_damage();
             scene.paint_parts_then(surface.canvas(), &damage, ground, |c, part| host::canvas_pixels_in(c, &mut px, w, h, part));
-            let mut fresh_s = host::canvas_for(w, h).expect("surface");
+            let mut fresh_s = scene.canvas(w, h).expect("surface");
             fresh_s.canvas().clear(ground);
             scene.paint(fresh_s.canvas());
             let mut fresh = Vec::new();
@@ -1289,7 +1423,7 @@ fn main() {
         }
         scene.take_damage();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         let mut px = Vec::new();
@@ -1297,10 +1431,22 @@ fn main() {
         let which: usize = std::env::var("FLIXUI_OPEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         let select = |scene: &Scene| -> (skia_safe::Rect, String) {
             let selects: Vec<usize> = scene.tree.nodes.iter().enumerate().filter(|(k, n)| n.el.tag == "select" && scene.boxes.of.contains_key(k)).map(|(k, _)| k).collect();
-            let n = selects[which];
+            let n = *selects.get(which).unwrap_or_else(|| stop("no such list on this page: --page for another, FLIXUI_OPEN for which"));
             let shown = scene.tree.nodes[n].kids.iter().find(|&&k| scene.tree.nodes[k].el.get("pseudo") == Some("-internal-menulist-text")).map(|&k| scene.tree.nodes[k].kids.iter().filter_map(|&t| scene.tree.nodes[t].el.text.clone()).collect::<String>()).unwrap_or_default();
             (scene.on_screen(scene.boxes.of[&n]), shown)
         };
+        // Brought into the window first, if the page has it further down.
+        for _ in 0..40 {
+            if select(&scene).0.bottom < h as f32 * 0.6 {
+                break;
+            }
+            scene.wheel(w as f32 * 0.4, h as f32 * 0.5, 100.0 * scale);
+            scene.settle();
+        }
+        scene.take_damage();
+        surface.canvas().clear(ground);
+        scene.paint(surface.canvas());
+        host::screen_pixels(&mut surface, &mut px);
         let row = |scene: &Scene, i: usize| -> Option<(skia_safe::Rect, bool)> {
             let n = scene.tree.nodes.iter().position(|n| n.el.get("pseudo") == Some("-internal-option") && n.el.get("data-index") == Some(i.to_string().as_str()))?;
             Some((scene.on_screen(*scene.boxes.of.get(&n)?), scene.tree.nodes[n].el.get("selected").is_some()))
@@ -1312,7 +1458,7 @@ fn main() {
             }
             let damage = scene.take_damage();
             scene.paint_parts_then(surface.canvas(), &damage, ground, |c, part| host::canvas_pixels_in(c, &mut px, w, h, part));
-            let mut fresh_s = host::canvas_for(w, h).expect("surface");
+            let mut fresh_s = scene.canvas(w, h).expect("surface");
             fresh_s.canvas().clear(ground);
             scene.paint(fresh_s.canvas());
             let mut fresh = Vec::new();
@@ -1333,7 +1479,7 @@ fn main() {
         };
         let t = timed(&mut || open(&mut scene));
         check(&mut scene, "opened", t);
-        let r2 = row(&scene, 2).expect("row 2").0;
+        let r2 = row(&scene, 2).unwrap_or_else(|| stop("the list did not open, or is shorter than three")).0;
         let t = timed(&mut || { scene.moved(at(r2).0, at(r2).1); });
         check(&mut scene, "pointer over row 2", t);
         for (name, code) in [("Down", 0x28u32), ("Down", 0x28), ("Up", 0x26), ("End", 0x23), ("Home", 0x24), ("PageDown", 0x22)] {
@@ -1376,7 +1522,7 @@ fn main() {
         scene.settle();
         let mut clock = 1000.0;
         scene.hold_time(Some(clock));
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         scene.take_damage();
@@ -1433,7 +1579,7 @@ fn main() {
         let most = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
         println!("built again: mean {:.2} ms, slowest {:.2}; painted: mean {:.2} ms, slowest {:.2}; {:.0} kpx a move", mean(&built), most(&built), mean(&painted), most(&painted), area.iter().sum::<f32>() / area.len() as f32 / 1e3);
         println!("the last half: painted mean {:.2} ms", mean(&painted[painted.len() / 2..]));
-        let mut fresh = host::canvas_for(w, h).expect("surface");
+        let mut fresh = scene.canvas(w, h).expect("surface");
         fresh.canvas().clear(ground);
         scene.set_keeping(false);
         scene.paint(fresh.canvas());
@@ -1462,7 +1608,7 @@ fn main() {
         scene.settle();
         let mut clock = 1000.0;
         scene.hold_time(Some(clock));
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         scene.take_damage();
@@ -1491,7 +1637,7 @@ fn main() {
             ms(t)
         };
         let mut check = |scene: &Scene, screen: &Vec<u8>, name: &str, times: &[f64]| {
-            let mut fresh = host::canvas_for(w, h).expect("surface");
+            let mut fresh = scene.canvas(w, h).expect("surface");
             fresh.canvas().clear(ground);
             scene.set_keeping(false);
             scene.paint(fresh.canvas());
@@ -1608,7 +1754,7 @@ fn main() {
         scene.resize(w as f32, h as f32, scale);
         scene.set(panel.render());
         scene.settle();
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         scene.take_damage();
@@ -1677,7 +1823,7 @@ fn main() {
         scene.settle();
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
         let shot = |scene: &Scene| {
-            let mut s = host::canvas_for(w, h).expect("surface");
+            let mut s = scene.canvas(w, h).expect("surface");
             s.canvas().clear(ground);
             scene.paint(s.canvas());
             let mut px = Vec::new();
@@ -1688,7 +1834,7 @@ fn main() {
         let fresh = shot(&scene);
         {
             // The same, painted 512 pixels lower: does Skia paint an edge alike wherever it is?
-            let mut s = host::canvas_for(w, h + 512).expect("surface");
+            let mut s = scene.canvas(w, h + 512).expect("surface");
             s.canvas().clear(ground);
             s.canvas().translate((0.0, 512.0));
             scene.paint(s.canvas());
@@ -1727,7 +1873,7 @@ fn main() {
         let ground = skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12);
         scene.resize(w as f32, h as f32, scale);
         scene.set(panel.render());
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(ground);
         scene.paint(surface.canvas());
         scene.take_damage();
@@ -1790,7 +1936,7 @@ fn main() {
                 }
                 area += damage.iter().map(|r| r.width() * r.height()).sum::<f32>();
                 if std::env::var_os("FLIXUI_WATCH").is_some() && !diverged {
-                    let mut whole = host::canvas_for(w, h).expect("surface");
+                    let mut whole = scene.canvas(w, h).expect("surface");
                     whole.canvas().clear(ground);
                     scene.set_keeping(false);
                     scene.paint(whole.canvas());
@@ -1840,7 +1986,7 @@ fn main() {
         let (kept, pixels) = scene.held();
         println!("kept: {kept} pictures, {pixels} pixels ({:.1} MB)", pixels as f64 * 8.0 / 1048576.0);
         let all_of = |scene: &Scene| {
-            let mut whole = host::canvas_for(w, h).expect("surface");
+            let mut whole = scene.canvas(w, h).expect("surface");
             whole.canvas().clear(ground);
             scene.set_keeping(false);
             scene.paint(whole.canvas());
@@ -1853,7 +1999,7 @@ fn main() {
         let now_px = all_of(&scene);
         {
             // The same, through one part as large as the window: a clip of the whole.
-            let mut whole = host::canvas_for(w, h).expect("surface");
+            let mut whole = scene.canvas(w, h).expect("surface");
             whole.canvas().clear(ground);
             scene.paint_parts(whole.canvas(), &[skia_safe::Rect::from_wh(w as f32, h as f32)], ground);
             let mut px = Vec::new();
@@ -1885,6 +2031,8 @@ fn main() {
     if let Some(shot) = arg("--shot", 4) {
         let (w, h, scale): (i32, i32, f32) = (shot[1].parse().unwrap(), shot[2].parse().unwrap(), shot[3].parse().unwrap());
         let started = std::time::Instant::now();
+        // The scale is the screen's, but for FLIXUI_ZOOM=1, when it is the size of the words.
+        scene.fine.set(scale >= 1.5 && std::env::var_os("FLIXUI_ZOOM").is_none());
         scene.resize(w as f32, h as f32, scale);
         scene.set(panel.render());
         scene.settle();
@@ -1902,6 +2050,42 @@ fn main() {
         // The page scrolled down so far (FLIX_SCROLL, in pixels of the page), as the browser's picture is.
         if let Some(down) = std::env::var("FLIX_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
             scene.wheel(w as f32 * 0.4, h as f32 * 0.5, down * scale);
+            scene.take_damage();
+        }
+        // What a person does, a step at a time (--do), on a clock of its own.
+        if let Some(from) = args.iter().position(|a| a == "--do") {
+            let mut time = 10_000.0;
+            scene.hold_time(Some(time));
+            let mut at = (-5.0, -5.0);
+            for step in args[from + 1..].iter().take_while(|a| !a.starts_with("--")) {
+                let (what, with) = step.split_once(':').unwrap_or((step, ""));
+                let number = |s: &str| s.parse::<f32>().unwrap_or_else(|_| stop(&format!("--do {step}: a number is missing")));
+                match what {
+                    "move" => {
+                        let (x, y) = with.split_once(',').unwrap_or((with, ""));
+                        at = (number(x) * scale, number(y) * scale);
+                        scene.moved(at.0, at.1);
+                    }
+                    "press" => drop(scene.pressed(at.0, at.1)),
+                    "release" => scene.released(at.0, at.1),
+                    "wheel" => drop(scene.wheel_notch(at.0, at.1, number(with) * scale)),
+                    "key" | "shift" => {
+                        let code = number(with) as u32;
+                        host::hold_keys(if what == "shift" { &[0x10] } else { &[] });
+                        scene.key(code);
+                        scene.key_up(code);
+                        host::hold_keys(&[]);
+                    }
+                    "wait" => time += number(with) as f64,
+                    "focus" => println!("focus {}", scene.focus_named()),
+                    _ => stop(&format!("--do {step}: no such step")),
+                }
+                scene.hold_time(Some(time));
+                scene.tick();
+                if panel.dirty.take() {
+                    scene.set(panel.render());
+                }
+            }
             scene.take_damage();
         }
         // A button clicked by its words (FLIXUI_CLICKTEXT), as a person presses it once.
@@ -1957,7 +2141,7 @@ fn main() {
             scene.take_damage();
         }
         let laid = started.elapsed();
-        let mut surface = host::canvas_for(w, h).expect("surface");
+        let mut surface = scene.canvas(w, h).expect("surface");
         surface.canvas().clear(skia_safe::Color::from_rgb(0x0b, 0x0d, 0x12));
         scene.paint(surface.canvas());
         let painted = started.elapsed();
@@ -2051,7 +2235,7 @@ fn main() {
             }
             scene.rebuild();
             scene.take_damage();
-            let mut whole = host::canvas_for(w, h).expect("surface");
+            let mut whole = scene.canvas(w, h).expect("surface");
             whole.canvas().clear(ground);
             scene.set_keeping(false);
             scene.paint(whole.canvas());
@@ -2089,7 +2273,7 @@ fn main() {
             // Every element where it is exactly, in the order of the page, to set beside Chromium's.
             fn walk(scene: &Scene, n: usize, body: bool, out: &mut Vec<String>) {
                 let node = &scene.tree.nodes[n];
-                if node.is_text() || node.made.is_some() {
+                if node.is_text() || node.made.is_some() || node.el.get("pseudo").is_some() {
                     return;
                 }
                 if body {
