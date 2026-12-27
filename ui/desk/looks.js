@@ -38,6 +38,17 @@
     tile: '<div class="dt-tile glass"><div class="fade"><span class="wd" data-k="weekday"></span><b class="greg" data-k="day"></b><span class="greg" data-k="month"></span><b class="hijri" data-k="hday"></b><span class="hijri" data-k="hmonth"></span></div></div>',
   };
 
+  /// Each piece as a sign of itself, for the cards of the panel.
+  const lines = (...all) => all.map(([x, y, w, o]) => `<rect x="${x}" y="${y}" width="${w}" height="4" rx="2" opacity="${o}"/>`).join('');
+  const SIGHTS = {
+    clock: '<b data-k="hh"></b><i>:</i><b data-k="mm"></b>',
+    date: '<div data-k="day"></div>',
+    prayers: '<svg viewBox="0 0 100 48"><path class="arc" d="M8 45a42 42 0 0 1 84 0"/><path d="M50 12c1 4 15 10 15 20 0 2-.6 3.500-1.500 5H36.500c-.900-1.500-1.500-3-1.500-5 0-10 14-16 15-20zM34 39h32v7H55v-1a5 5 0 0 0-10 0v1H34z"/><circle class="lit" cx="83" cy="19" r="5"/></svg>',
+    reminders: '<svg viewBox="0 0 100 48"><path class="lit" d="M66 31.500A20 20 0 1 1 48.500 4a16 16 0 0 0 17.500 27.500z"/><path d="M70 6c.7 4.300 1.700 5.300 6 6-4.300.7-5.300 1.700-6 6-.7-4.300-1.700-5.300-6-6 4.300-.7 5.300-1.700 6-6z"/><path opacity=".6" d="M84 22c.5 2.900 1.100 3.500 4 4-2.900.5-3.500 1.100-4 4-.5-2.900-1.100-3.500-4-4 2.900-.5 3.500-1.100 4-4z"/></svg>',
+    verse: `<b>\ufd3e</b><svg viewBox="0 0 52 28">${lines([0, 6, 52, .9], [8, 18, 36, .5])}</svg><b>\ufd3f</b>`,
+    hadith: `<svg viewBox="0 0 100 48"><path class="lit" d="M88 8v8c0 4-2 6.500-6 7.500v-3.500c1.800-.6 2.600-1.700 2.700-3.500H81V8zM78 8v8c0 4-2 6.500-6 7.500v-3.500c1.800-.6 2.600-1.700 2.700-3.500H71V8z"/>${lines([14, 13, 48, .9], [14, 25, 74, .55], [36, 37, 52, .55])}</svg>`,
+  };
+
   // ---- the time in dots, five wide and seven high; one number is one line
   const DOTS = ['EHJLPHE', '4C4444E', 'EH1248V', 'V2421HE', '26AIV22', 'VGU11HE', '68GUHHE', 'V124888', 'EHHEHHE', 'EHHF12C'];
   const glyph = (rows, w) => `<svg viewBox="0 0 ${w * 10} 70" style="width:${w * 10}px">` + rows.map((r, y) => many(w, x => `<circle class="${r >> (w - 1 - x) & 1 ? 'lit' : ''}" cx="${x * 10 + 5}" cy="${y * 10 + 5}" r="3.700"/>`)).join('') + '</svg>';
@@ -136,5 +147,5 @@
   ];
   /// By the alphabet of the language they are shown in.
   const sorted = (list, name, lang) => { const by = new Intl.Collator(lang === 'en' ? 'en' : 'ar'); return [...list].sort((a, b) => by.compare(name(a), name(b))); };
-  globalThis.DeskLooks = { CLOCKS, DATES, RECITERS, VOICES, sorted, paint };
+  globalThis.DeskLooks = { SIGHTS, CLOCKS, DATES, RECITERS, VOICES, sorted, paint };
 })();

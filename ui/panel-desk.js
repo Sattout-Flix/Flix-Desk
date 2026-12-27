@@ -145,12 +145,18 @@ function deskPage() {
       ...PRAYER.PRAYERS.map(k => { const name = PRAYER.NAMES[en ? 'en' : 'ar'][k]; return row(name, '', number(-30, 30, () => d.prayerTune[k] ?? 0, v => d.prayerTune[k] = v, name)); })];
 
   const body = h('div', { className: 'rows', 'data-rows': 'desk' }), times = h('div', { className: 'rows', id: 'reckon' });
-  const cards = h('div', { className: 'cells five six' }, ...DESK_ITEMS.map(k => h('div', { className: 'cell pick', 'data-item': k, onclick: e => { if (e.target.closest('.switch')) return; deskItem = k; draw(); } },
-    h('div', { className: 'mod-badge', html: icon(k) }), toggle(() => d[k].on, v => { d[k].on = v; deskItem = k; draw(); }, t('i.' + k)), h('button', { className: 'name', textContent: t('i.' + k) }))));
+  /// Each piece as a small picture of the desktop, lit while the piece is on.
+  /// Two times three, so that a narrow window has two full lines.
+  const piece = k => h('div', { className: 'piece', 'data-item': k, onclick: e => { if (e.target.closest('.switch')) return; deskItem = k; draw(); } },
+    h('div', { className: 'sight ' + k, dir: 'ltr', ariaHidden: true, html: DeskLooks.SIGHTS[k] }), toggle(() => d[k].on, v => { d[k].on = v; deskItem = k; draw(); }, t('i.' + k)), h('button', { className: 'name', textContent: t('i.' + k) }));
+  const cards = h('div', { className: 'pieces' }, ...[0, 3].map(n => h('div', {}, ...DESK_ITEMS.slice(n, n + 3).map(piece))));
+  const chosen = h('h3', { className: 'piece-head' });
   /// The settings of the chosen one.
   function draw() {
     const k = deskItem, i = d[k];
-    cards.querySelectorAll('.cell').forEach(c => { c.classList.toggle('chosen', c.dataset.item === k); c.classList.toggle('enabled', d[c.dataset.item].on); });
+    cards.querySelectorAll('.piece').forEach(c => { const mine = c.dataset.item === k; c.classList.toggle('chosen', mine); c.classList.toggle('enabled', d[c.dataset.item].on); c.lastChild.ariaPressed = mine; });
+    DeskLooks.paint(cards, new Date(), { en, hour24: d.hour24, t: w => t('w.' + w) });
+    chosen.textContent = t('i.' + k);
     const part = h('div', { className: 'rows' + (i.on ? '' : ' off') }, ...own[k](), group('k.size'),
       row(t('k.scale'), t('k.scale.note'), number(30, 300, () => i.scale, v => i.scale = v, t('k.scale'))),
       row(t('k.opacity'), t('k.opacity.note'), number(0, 100, () => 100 - i.opacity, v => i.opacity = 100 - v, t('k.opacity'))),
@@ -175,7 +181,7 @@ function deskPage() {
       row(t('k.color'), '', color(() => d.color, v => { d.color = v; drawArts(); }, t('k.color'))),
       row(t('k.accent'), t('k.accent.note'), color(() => d.accent, v => { d.accent = v; drawArts(); }, t('k.accent'))),
       row(t('k.tint'), t('k.tint.note'), h('button', { className: 'ghost', textContent: t('k.tint.auto'), onclick: () => { d.tint = ''; changed(true); } }), color(() => d.tint || '#000000', v => d.tint = v, t('k.tint'))),
-      cards),
+      cards, chosen),
     times, body,
   ];
 }

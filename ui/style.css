@@ -65,9 +65,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round
   box-shadow: inset 0 0 0 1px var(--rim); }
 .nav.on svg { color: var(--accent); opacity: 1; filter: drop-shadow(0 0 6px rgb(var(--a) / .55)); }
 /* What is new, until it was visited (dots() in panel-update.js). */
-.nav.new::after, .tab.new::after, .cell.new .name::after, .row.new .label b::after { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 8px rgba(255,59,48,.65); }
+.nav.new::after, .tab.new::after, .piece.new .name::after, .row.new .label b::after { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 8px rgba(255,59,48,.65); }
 .nav.new::after { margin-inline-start: auto; } .tab.new { position: relative; } .tab.new::after { position: absolute; top: 8px; inset-inline-end: 8px; }
-.cell.new .name::after, .row.new .label b::after { display: inline-block; margin-inline-start: 8px; vertical-align: middle; }
+.piece.new .name::after, .row.new .label b::after { display: inline-block; margin-inline-start: 8px; vertical-align: middle; }
 .side-foot { margin-top: auto; padding: 14px 8px 0; flex: none; color: var(--subtle); font-size: 12.5px; display: flex; align-items: center; gap: 14px; direction: ltr; justify-content: flex-end; }
 [dir=ltr] .side-foot { justify-content: flex-start; }
 .by { display: flex; align-items: center; gap: 6px; padding: 4px 6px; margin: -4px -6px; border-radius: 8px; opacity: .6; } .by:hover { opacity: 1; }
@@ -193,15 +193,33 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .cell .label { min-width: 0; }
 .choices { display: flex; gap: 8px; }
 
-/* The desktop's page: its five things, and the looks to choose from */
-.cells.five { grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); }
+/* The desktop's page: its six pieces, each as a small picture of the desktop,
+   lit while the piece is on. The picture is dark in the light window too. */
+.pieces { display: flex; flex-wrap: wrap; gap: 12px; } .pieces > div { flex: 1 1 425px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.piece { position: relative; padding: 5px 5px 9px; border-radius: var(--r); background: var(--card); border: 1px solid var(--rim); box-shadow: var(--lift); cursor: pointer; text-align: center; }
+.piece:hover { border-color: var(--line-strong); }
+.sight { display: flex; align-items: center; justify-content: center; height: 98px; padding-top: 24px; margin-bottom: 7px; border-radius: 11px; overflow: hidden; color: #fff; background: #1a1d26; }
+.sight > * { opacity: .4; }
+.piece.enabled .sight { background: radial-gradient(110px 70px at 50% 115%, rgb(var(--a) / .5), transparent 100%), #171922; } .piece.enabled .sight > * { opacity: 1; }
+.sight svg { width: 100px; height: 48px; fill: currentColor; stroke: none; } .sight .lit { fill: rgb(var(--a2)); } .sight .arc { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 1 5; opacity: .6; }
+.sight.clock { font-size: 32px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; } .sight.clock b { font-weight: 600; } .sight.clock i { font-style: normal; color: rgb(var(--a2)); padding: 0 2px 4px; }
+.sight.date div { width: 42px; height: 44px; border-radius: 9px; border-top: 9px solid rgb(var(--a)); background: #fff; color: #14171d; font-weight: 700; font-size: 21px; line-height: 34px; }
+.sight.verse svg { width: 52px; height: 28px; margin: 0 6px; } .sight.verse b { color: rgb(var(--a2)); display: block; height: 40px; margin-top: -20px; font: 34px/40px "Amiri Quran", serif; }
+.piece .switch { position: absolute; top: 12px; inset-inline-end: 12px; width: 34px; height: 20px; --well: rgba(255,255,255,.14); --rim: rgba(255,255,255,.3); --knob: #c3cad8; --sunk: transparent; }
+.piece .switch i::after { top: 3px; inset-inline-start: 3px; width: 14px; height: 14px; } .piece .switch input:checked + i { box-shadow: none; } .piece .switch input:checked + i::after { inset-inline-start: 17px; }
+.piece .switch input { inset: -7px; width: 48px; height: 34px; }
+.piece .name { padding: 0; white-space: nowrap; font-weight: 700; font-size: 14px; line-height: 20px; color: var(--muted); }
+.piece.enabled .name { color: var(--fg); }
+.piece.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgb(var(--a) / .18); } .piece.chosen .name { color: var(--accent-2); }
+[data-theme=light] .piece.chosen { border-color: var(--low); box-shadow: 0 0 0 1px var(--low), 0 8px 24px rgb(var(--a) / .18); }
+.piece .name:focus-visible { outline: none; } .piece .name:focus-visible::before { content: ""; position: absolute; inset: -5px; border-radius: 20px; border: 2px solid var(--accent-2); }
+.piece .switch input:focus-visible + i { outline-color: #fff; }
+/* Whose settings follow */
+.piece-head { display: flex; align-items: center; gap: 14px; margin: 8px 4px 0; font-size: 17px; line-height: 26px; color: var(--accent-2); }
+.piece-head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .voices { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 12px; }
 .voice { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 99px; background: var(--well); cursor: pointer; font-size: 13px; }
 .voice:hover { border-color: rgb(var(--a) / .6); } .voice.on { border-color: rgb(var(--a) / .7); background: rgb(var(--a) / .22); }
-.cell.pick { grid-template-columns: 1fr auto; gap: 12px 8px; padding: 14px; cursor: pointer; }
-.cell.pick:hover { border-color: var(--rim-2); }
-.cell.pick.chosen { border-color: rgb(var(--a) / .65); background: linear-gradient(160deg, rgb(var(--a) / .16), rgb(var(--a) / .02) 70%), var(--panel); }
-.cell .name { grid-column: 1 / -1; padding: 0; text-align: start; font-weight: 700; font-size: 14.5px; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
 .gallery.five { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 .look { padding: 6px 6px 9px; border-radius: var(--r); background: var(--panel); border: 1px solid var(--rim); font-size: 13.5px; font-weight: 600; color: var(--muted); }
