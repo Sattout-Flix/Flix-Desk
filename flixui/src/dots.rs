@@ -78,7 +78,7 @@ impl Dots {
             self.left.iter().any(|a| a.page == to)
         } else if is("tab") {
             part(attr(el, "value"))
-        } else if is("cell") {
+        } else if is("piece") {
             part(attr(el, "data-item"))
         } else if is("row") {
             let name = el.kids.first().and_then(|label| label.kids.first()).and_then(|b| b.text.as_ref().or(b.kids.first()?.text.as_ref()));

@@ -18,6 +18,20 @@ const DATES: [&str; 5] = ["plain", "pill", "stack", "hero", "tile"];
 const DOTS: [&str; 10] = ["EHJLPHE", "4C4444E", "EH1248V", "V2421HE", "26AIV22", "VGU11HE", "68GUHHE", "V124888", "EHHEHHE", "EHHF12C"];
 const STAR: &str = r#"<svg class="star" viewBox="0 0 24 24"><path d="M12 3l2.2 3.6 4.1-1-1 4.1L21 12l-3.7 2.3 1 4.1-4.1-1L12 21l-2.2-3.6-4.1 1 1-4.1L3 12l3.7-2.3-1-4.1 4.1 1z"/></svg>"#;
 
+/// Each piece as a sign of itself, for its card: SIGHTS of desk/looks.js.
+fn sight(k: &str, t: &Moment) -> String {
+    let lines = |all: &[(i32, i32, i32, &str)]| all.iter().map(|(x, y, w, o)| format!(r#"<rect x="{x}" y="{y}" width="{w}" height="4" rx="2" opacity="{o}"/>"#)).collect::<String>();
+    match k {
+        "clock" => format!(r#"<b data-k="hh">{}</b><i>:</i><b data-k="mm">{}</b>"#, t.hh, t.mm),
+        "date" => format!(r#"<div data-k="day">{}</div>"#, t.day),
+        "prayers" => r#"<svg viewBox="0 0 100 48"><path class="arc" stroke-dasharray="1 5" d="M8 45a42 42 0 0 1 84 0"/><path d="M50 12c1 4 15 10 15 20 0 2-.6 3.500-1.500 5H36.500c-.900-1.500-1.500-3-1.500-5 0-10 14-16 15-20zM34 39h32v7H55v-1a5 5 0 0 0-10 0v1H34z"/><circle class="lit" cx="83" cy="19" r="5"/></svg>"#.into(),
+        "reminders" => r#"<svg viewBox="0 0 100 48"><path class="lit" d="M66 31.500A20 20 0 1 1 48.500 4a16 16 0 0 0 17.500 27.500z"/><path d="M70 6c.7 4.300 1.700 5.300 6 6-4.300.7-5.300 1.700-6 6-.7-4.300-1.700-5.300-6-6 4.300-.7 5.300-1.700 6-6z"/><path opacity=".6" d="M84 22c.5 2.900 1.100 3.500 4 4-2.900.5-3.500 1.100-4 4-.5-2.900-1.100-3.500-4-4 2.900-.5 3.500-1.100 4-4z"/></svg>"#.into(),
+        "verse" => format!("<b>\u{fd3e}</b><svg viewBox=\"0 0 52 28\">{}</svg><b>\u{fd3f}</b>", lines(&[(0, 6, 52, ".9"), (8, 18, 36, ".5")])),
+        "hadith" => format!(r#"<svg viewBox="0 0 100 48"><path class="lit" d="M88 8v8c0 4-2 6.500-6 7.500v-3.500c1.800-.6 2.600-1.700 2.700-3.500H81V8zM78 8v8c0 4-2 6.500-6 7.500v-3.500c1.800-.6 2.600-1.700 2.700-3.500H71V8z"/>{}</svg>"#, lines(&[(14, 13, 48, ".9"), (14, 25, 74, ".55"), (36, 37, 52, ".55")])),
+        _ => String::new(),
+    }
+}
+
 /// How small each look is drawn in the gallery.
 fn fit(k: &str) -> f32 {
     match k {
@@ -379,7 +393,8 @@ impl Panel {
         part.push(sized("blur", 0.0, 100.0, false));
         let part = h("div").class("rows").class_if("off", !item_on).attr_if("inert", "", !item_on).children(part);
         let times = h("div").class("rows").id("reckon").hidden_if(item != "prayers").children(if item == "prayers" { self.reckon(s) } else { Vec::new() });
-        let cards = h("div").class("cells").class("five").class("six").children(ITEMS.iter().map(|&k| {
+        // Each piece as a small picture of the desktop, lit while it is on: two times three.
+        let piece = |&k: &&'static str| {
             let (me, me2) = (self.clone(), self.clone());
             let enabled = d[k]["on"].as_bool().unwrap_or(false);
             // Its switch turns it on or off and shows it too.
@@ -387,11 +402,14 @@ impl Panel {
                 me2.change(|v| set(v, &["desk", k, "on"], Value::Bool(on)));
                 me2.pick_desk(k);
             })).child(h("i"));
-            h("div").class("cell").class("pick").class_if("chosen", k == item).class_if("enabled", enabled).attr("data-item", k).on_click(move || me.pick_desk(k))
-                .child(h("div").class("mod-badge").html(&crate::panel::icon(k)))
+            h("div").class("piece").class_if("chosen", k == item).class_if("enabled", enabled).attr("data-item", k).on_click(move || me.pick_desk(k))
+                .child(h("div").class("sight").class(k).attr("dir", "ltr").attr("aria-hidden", "true").html(&sight(k, &moment)))
                 .child(switch)
-                .child(h("button").class("name").text(s.t(&format!("i.{k}"))))
-        }));
+                .child(h("button").class("name").attr("aria-pressed", if k == item { "true" } else { "false" }).text(s.t(&format!("i.{k}"))))
+        };
+        let cards = h("div").class("pieces").children(ITEMS.chunks(3).map(|three| h("div").children(three.iter().map(piece))));
+        // Whose settings follow.
+        let chosen = h("h3").class("piece-head").text(s.t(&format!("i.{item}")));
         // On which screen: all, the main one, or another.
         let mut where_: Vec<(String, String)> = vec![("all".into(), s.t("k.all")), ("primary".into(), s.t("mo.primary"))];
         for (n, sc) in s.screens.iter().enumerate().filter(|(_, sc)| !sc.primary) {
@@ -417,6 +435,7 @@ impl Panel {
                     self.color(if tint.is_empty() { "#000000" } else { &tint }, |v, c| set(v, &["desk", "tint"], Value::String(c.into()))),
                 ]),
                 cards,
+                chosen,
             ]))
             .child(times)
             .child(h("div").class("rows").class_if("off", !s.on("desk")).attr("data-rows", "desk").child(part))
@@ -814,6 +833,22 @@ mod tests {
             all(e, &mut under);
             e.classes.iter().any(|c| c == "row") && under.iter().any(|u| u.text.as_deref() == Some(name))
         })
+    }
+
+    /// The signs of the pieces are those of the page, mark by mark.
+    #[test]
+    fn the_signs_are_the_page_s() {
+        let looks = page_file("desk/looks.js");
+        let block = looks.split_once("const SIGHTS = {").unwrap().1.split_once("\n  };").unwrap().0;
+        let shapes = |t: &str| t.split(" d=\"").skip(1).map(|p| p.split('"').next().unwrap().to_string()).collect::<Vec<_>>();
+        let p = panel(json!({"lang": "en", "desk": {}}), "desk");
+        let s = p.state.borrow();
+        let moment = Moment::now(&s, true);
+        let ours: String = ITEMS.iter().map(|k| sight(k, &moment)).collect();
+        assert_eq!(shapes(block), shapes(&ours));
+        let rects: usize = block.split("lines([").skip(1).map(|l| l.split("])").next().unwrap().matches('[').count() + 1).sum();
+        assert_eq!(rects, ours.matches("<rect").count());
+        assert!(ITEMS.iter().all(|k| !sight(k, &moment).is_empty() && block.contains(&format!("\n    {k}: "))));
     }
 
     #[test]
