@@ -54,6 +54,8 @@ Right-click it for its card: how it is, four things to eat, a bath, a haircut, a
 
 **Now and then it writes you something**: a saying on a yellow sheet, with who said it. It holds the sheet up to you and pins it to the screen. Drag it where you like, or click it to take it down. In its settings you switch this on or off, set how long a sheet stays and how often one comes, and choose what it writes: verses, hadiths, good wishes, wise words, proverbs, or several of them by chance.
 
+**And you can write one yourself**: take a sheet from its right-click menu, write on it, choose its color out of five or make it a to-do list, and pin it anywhere. Click a box to tick it off. A reminder you set in Notchi comes on such a sheet too, when its time is up.
+
 When it is tired, it flies to its bed in Notchi with its balloon, and it comes out again by itself when it is rested. Or put it to bed yourself: drag it to Notchi, and it stays there until you take it out or call it. It lies down and pulls up the blanket. **The room follows the real world**: morning, sunset or night in the window, with the rain, snow or sun of your city. When it is cold the blanket is a thick one up to its chin, and when it is hot there is a fan and no blanket. Click the window to draw the curtains: some of the sun still comes through the cloth, and at night the room gets darker still. The lamp and the ball are yours to play with, too.
 
 <p align="center"><img src="docs/readme/en/mishmish-room.webp" alt="The card of Mishmish, and its room in heat, at night, in the rain and in snow" width="860"></p>
@@ -203,7 +205,7 @@ No account, no ads, and nothing about you is collected. Texts you copy stay in N
 | The weather, for Notchi and the room of Mishmish | api.open-meteo.com |
 | Lyrics of the song that plays, until you switch them off in Notchi's settings: the song and its artist | lrclib.net |
 | Listening to verses and adhkar (kept afterwards) | cdn.islamic.network, everyayah.com, archive.org |
-| Whole surahs while it keeps reciting (only when each verse begins is kept) | mp3quran.net |
+| Whole surahs, if you switch on *Join the verses of a surah* (only when each verse begins is kept) | mp3quran.net |
 | Corsair's iCUE file, only if you ask for it | corsairofficial.github.io |
 
 ## Is it really this code?

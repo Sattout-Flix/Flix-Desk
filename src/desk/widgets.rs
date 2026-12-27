@@ -1021,7 +1021,7 @@ impl Widgets {
     fn recite(&mut self, from: usize) {
         let reads = self.reads();
         let Some((starts, (id, folder))) = texts::starts(&reads).zip(texts::reciter(&reads, &self.desk.reciter)) else { return };
-        let whole = crate::surahs::source(&id).filter(|_| self.desk.continuous);
+        let whole = crate::surahs::source(&id).filter(|_| self.desk.continuous && self.desk.joined);
         let (all, dir) = (starts.clone(), setup::dir());
         let get = move |i: usize| {
             let surah = starts.partition_point(|s| *s <= i);

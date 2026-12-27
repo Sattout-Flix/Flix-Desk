@@ -701,6 +701,7 @@
     "translation": false,
     "reciter": "ar.alafasy",
     "continuous": false,
+    "joined": false,
     "places": {}
   },
   "dock": {

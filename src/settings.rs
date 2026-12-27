@@ -421,6 +421,9 @@ pub struct Desk {
     pub translation: bool,
     pub reciter: String,
     pub continuous: bool,
+    /// Then from the recording of the whole surah, where the reciter has one:
+    /// nothing is cut between the verses.
+    pub joined: bool,
     /// Where the person dragged each one to, by screen: the middle and the
     /// top, as a share of the screen.
     pub places: HashMap<String, HashMap<String, [f64; 2]>>,

@@ -16,7 +16,7 @@ const DESK_TEXT = {
     'k.reckon': 'حساب المواقيت', 'k.reckon.note': 'لسطح المكتب ونوتشي والإشعارات معًا', 'k.tune': 'تعديل الأوقات', 'k.tune.note': 'بالدقائق، ليطابق مسجدك', 'k.method': 'طريقة الحساب', 'k.method.note': 'إذا اختلف الوقت عن مسجدك، فجرّب طريقة أخرى', 'k.method.auto': 'تلقائي، المعتمد في مدينتك', 'k.source': 'مصدر المواقيت', 'k.source.note': 'الرسمية من AlAdhan، وبدون إنترنت تُحسب محليًا', 's.online': 'رسمية', 's.offline': 'حساب محلي', 'k.notify': 'نبّهني وقت كل صلاة', 'k.notify.note': 'إشعار من ويندوز عندما يحين الوقت',
     'k.adhkar': 'أذكار الصباح والمساء', 'k.adhkar.note': 'اضغط عليها لتقرأها مع عدّاد. تختفي عندما تُتمّها', 'k.virtue': 'الأيام الفاضلة', 'k.virtue.note': 'صيام الاثنين والخميس، الأيام البيض، رمضان والأعياد',
     'k.mode': 'أي آية', 'm.random': 'عشوائية', 'm.daily': 'آية اليوم', 'm.khatma': 'ختمة', 'k.every': 'آية جديدة كل', 'k.hour': n => n === 1 ? 'ساعة' : n === 2 ? 'ساعتان' : n + (n < 11 ? ' ساعات' : ' ساعة'), 'k.short': 'آيات قصيرة ومتوسطة فقط', 'k.font': 'خط الآية', 'f.amiri': 'أميري', 'f.scheherazade': 'شهرزاد', 'f.naskh': 'نسخ',
-    'k.info': 'اسم السورة فوق الآية', 'k.buttons': 'الأزرار', 'b.soft': 'خفيفة', 'b.always': 'واضحة', 'b.none': 'مخفية', 'k.translation': 'الترجمة الإنجليزية', 'k.reciter': 'القارئ', 'k.continuous': 'الانتقال إلى الآية التالية', 'k.continuous.note': 'يستمر في القراءة حتى توقفه',
+    'k.info': 'اسم السورة فوق الآية', 'k.buttons': 'الأزرار', 'b.soft': 'خفيفة', 'b.always': 'واضحة', 'b.none': 'مخفية', 'k.translation': 'الترجمة الإنجليزية', 'k.reciter': 'القارئ', 'k.continuous': 'الانتقال إلى الآية التالية', 'k.continuous.note': 'يستمر في القراءة حتى توقفه', 'k.joined': 'تلاوة السورة متصلة', 'k.joined.note': 'بلا تقطيع بين الآيات، من تسجيل القارئ للسورة كاملة. وإن لم يوجد، تُسمع آية آية',
     'k.favorites': 'آياتي المفضلة', 'k.favorites.none': 'اضغط القلب على أي آية لتُحفظ هنا', 'k.favorites.note': n => n + ' محفوظة. اضغط على آية لتظهر على سطح المكتب', 'k.khatma': 'الختمة', 'k.khatma.note': (p, n) => `وصلت ${p}٪` + (n ? ` · أتممت ${n} سابقًا` : ''), 'k.khatma.reset': 'ابدأ من البداية',
   },
   en: {
@@ -34,7 +34,7 @@ const DESK_TEXT = {
     'k.reckon': 'Working out the times', 'k.reckon.note': 'For the desktop, Notchi and the notices alike', 'k.tune': 'Adjust the times', 'k.tune.note': 'In minutes, to match your mosque', 'k.method': 'Calculation method', 'k.method.note': "If the times differ from your mosque's, try another one", 'k.method.auto': "Auto, your city's usual", 'k.source': 'Where the times come from', 'k.source.note': 'Official times from AlAdhan. Worked out here without internet', 's.online': 'Official', 's.offline': 'Worked out here', 'k.notify': 'Tell me at each prayer', 'k.notify.note': 'A Windows notification when the time comes',
     'k.adhkar': 'Morning and evening adhkar', 'k.adhkar.note': 'Press it to read them with a counter. It goes away when you finish', 'k.virtue': 'Days of merit', 'k.virtue.note': 'Monday and Thursday fasts, the white days, Ramadan and Eid',
     'k.mode': 'Which verse', 'm.random': 'Random', 'm.daily': 'Verse of the day', 'm.khatma': 'Khatma', 'k.every': 'A new verse every', 'k.hour': n => n === 1 ? 'hour' : n + ' hours', 'k.short': 'Short and medium verses only', 'k.font': 'Verse font', 'f.amiri': 'Amiri', 'f.scheherazade': 'Scheherazade', 'f.naskh': 'Naskh',
-    'k.info': 'Surah name above the verse', 'k.buttons': 'Buttons', 'b.soft': 'Faint', 'b.always': 'Clear', 'b.none': 'Hidden', 'k.translation': 'English translation', 'k.reciter': 'Reciter', 'k.continuous': 'Go on to the next verse', 'k.continuous.note': 'Keeps reciting until you stop it',
+    'k.info': 'Surah name above the verse', 'k.buttons': 'Buttons', 'b.soft': 'Faint', 'b.always': 'Clear', 'b.none': 'Hidden', 'k.translation': 'English translation', 'k.reciter': 'Reciter', 'k.continuous': 'Go on to the next verse', 'k.continuous.note': 'Keeps reciting until you stop it', 'k.joined': 'Join the verses of a surah', 'k.joined.note': 'Nothing is cut between them: from the recording of the whole surah. Where a reciter has none, it goes verse by verse',
     'k.favorites': 'My favorite verses', 'k.favorites.none': 'Press the heart on a verse to keep it here', 'k.favorites.note': n => n + ' kept. Press one to show it on the desktop', 'k.khatma': 'Khatma', 'k.khatma.note': (p, n) => `${p}% done` + (n ? ` · ${n} completed before` : ''), 'k.khatma.reset': 'Start again',
   },
 };
@@ -123,6 +123,8 @@ function deskPage() {
         choice('hbuttons', 'verseButtons', 'b.', ['soft', 'always', 'none'], true), on('htranslation', 'translation', true)];
     },
     verse: () => {
+      const joined = on('joined', 'joined', true);
+      joined.hidden = !d.continuous;
       const every = row(t('k.every'), '', often('verseEvery', 'k.every'));
       every.hidden = d.verseMode === 'daily';
       return [
@@ -130,7 +132,7 @@ function deskPage() {
         d.verseMode === 'khatma' ? row(t('k.khatma'), t('k.khatma.note', Math.floor((kept.khatma ?? 0) / 62.36), kept.khatmaCount ?? 0), h('button', { className: 'ghost', textContent: t('k.khatma.reset'), onclick: () => keepDesk({ khatma: 0, slot: '' }).then(draw) })) : on('short', 'verseShort'),
         choice('font', 'verseFont', 'f.', ['amiri', 'scheherazade', 'naskh']),
         row(t('k.reciter'), '', select(DeskLooks.sorted(DeskLooks.RECITERS, r => r[en ? 3 : 2], S.lang).map(r => [r[0], en ? r[3] : r[2]]), () => d.reciter, v => d.reciter = v, t('k.reciter'))),
-        on('continuous', 'continuous', true), choice('buttons', 'verseButtons', 'b.', ['soft', 'always', 'none']), on('info', 'verseInfo'), on('translation', 'translation'), favorites(en)];
+        row(t('k.continuous'), t('k.continuous.note'), toggle(() => d.continuous, v => { d.continuous = v; joined.hidden = !v; }, t('k.continuous'))), joined, choice('buttons', 'verseButtons', 'b.', ['soft', 'always', 'none']), on('info', 'verseInfo'), on('translation', 'translation'), favorites(en)];
     },
   };
 

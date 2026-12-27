@@ -109,6 +109,30 @@ fn format(factory: &IDWriteFactory, name: &str, size: f32, arabic: bool) -> Resu
     }
 }
 
+/// The little pictures among the letters, from one to the other.
+fn pictures(text: &[u16]) -> Vec<DWRITE_TEXT_RANGE> {
+    let mut all: Vec<DWRITE_TEXT_RANGE> = Vec::new();
+    let mut at = 0;
+    for c in char::decode_utf16(text.iter().copied()) {
+        let (c, long) = c.map_or((' ', 1), |c| (c, c.len_utf16() as u32));
+        // With what joins them, or says that they are in color.
+        let one = matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2300}'..='\u{23FF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{200D}' | '\u{FE0F}') && !is_box(c as u32 as u16);
+        match all.last_mut() {
+            Some(last) if one && last.startPosition + last.length == at => last.length += long,
+            _ if one => all.push(DWRITE_TEXT_RANGE { startPosition: at, length: long }),
+            _ => {}
+        }
+        at += long;
+    }
+    all
+}
+
+/// Those are as high as they are wide, and as large as the letters they would
+/// lie on the line above: they are only as large as their row.
+fn fit(words: &IDWriteTextLayout, text: &[u16], size: f32, pitch: f32) -> Result<()> {
+    pictures(text).into_iter().try_for_each(|range| unsafe { words.SetFontSize(size.min(pitch * 0.68), range) })
+}
+
 fn script(n: u16) -> Result<Script> {
     let one = sayings::get(n);
     unsafe {
@@ -117,7 +141,9 @@ fn script(n: u16) -> Result<Script> {
         let lay = |text: &str, size: f32| -> Result<(IDWriteTextLayout, f32, f32)> {
             let format = format(&factory, name, size, one.arabic)?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let words = factory.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &format, 2000.0, 200.0)?;
+            let text: Vec<u16> = text.encode_utf16().collect();
+            let words = factory.CreateTextLayout(&text, &format, 2000.0, 200.0)?;
+            fit(&words, &text, size, PITCH)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             words.GetMetrics(&mut m)?;
             words.SetMaxWidth(m.width)?;
@@ -182,6 +208,7 @@ impl Letter {
                 format.SetTextAlignment(if list { DWRITE_TEXT_ALIGNMENT_LEADING } else { DWRITE_TEXT_ALIGNMENT_CENTER })?;
                 format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, pitch, base)?;
                 let words = factory.CreateTextLayout(text, &format, LETTER, ROWS)?;
+                fit(&words, text, size * by, pitch)?;
                 for (from, to) in lines(text).filter(|(from, to)| from < to && is_box(text[*from])) {
                     // Both in ink and as wide as each other, and not a picture.
                     words.SetFontFamilyName(w!("Segoe UI Symbol"), DWRITE_TEXT_RANGE { startPosition: from as u32, length: 1 })?;
@@ -513,5 +540,20 @@ mod tests {
             }
             sheet.save(std::path::Path::new(&format!("{to}/notes.png"))).unwrap();
         }
+    }
+
+    #[test]
+    fn little_pictures_are_as_large_as_their_row() {
+        let found = |text: &str| pictures(&text.encode_utf16().collect::<Vec<_>>()).iter().map(|r| (r.startPosition, r.length)).collect::<Vec<_>>();
+        assert_eq!(found("ab 💊💊 c ❤\u{FE0F}"), [(3, 4), (10, 2)]);
+        assert_eq!((found("☐ خبز"), found("☑ milk")), (vec![], vec![]));
+        let text: Vec<u16> = "دواء 💊".encode_utf16().collect();
+        let letter = Letter::new(&text, true).unwrap().unwrap();
+        let size = |at: u32| {
+            let mut size = 0.0;
+            unsafe { letter.words.GetFontSize(at, &mut size, None) }.unwrap();
+            size
+        };
+        assert!(size(5) <= letter.pitch * 0.68 + 0.01 && size(0) > size(5), "{} {}", size(0), size(5));
     }
 }

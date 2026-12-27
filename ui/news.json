@@ -1,4 +1,20 @@
 {
+  "2.15.0": {
+    "ar": [
+      ["mishmish","ورقة تكتبها أنت","من قائمة مشمش: خذ منه ورقة واكتب عليها وعلّقها حيث تريد. بخمسة ألوان، أو قائمة مهام تشطب منها بنقرة. شكرًا لـ 7Kamash."],
+      ["notch","تذكيرات أكثر","تذكير في وقت عشوائي، وتأجيله 5 أو 15 دقيقة حين يأتي، ومشمش يعلّقه لك على ورقة. شكرًا لـ 7Kamash."],
+      ["desk","تلاوة السورة متصلة","خيار جديد في إعدادات الآية: تسمع السورة كما سجّلها القارئ، بلا تقطيع بين الآيات. شكرًا لـ motzaraj57-del."],
+      ["mishmish","مشمش في ملف الشكل","يحفظ ملف الشكل شكل مشمش وملابسه وطقس نوتشي أيضًا. وفي السلوك خيار ليهدأ على البطارية."],
+      ["dock","أخف وأثبت","جهد أقل على المعالج، وأيقونات الـ Dock لا تهتز حين تكبر، ووقت الصلاة في نوتشي لا يُقص. شكرًا لـ motzaraj57-del."]
+    ],
+    "en": [
+      ["mishmish","Write a sheet yourself","From Mishmish's menu: take a sheet, write on it and pin it where you like. In five colors, or as a to-do list that you tick off with a click. Thanks to 7Kamash."],
+      ["notch","More from reminders","One can come at a random time, or once more in 5 or 15 minutes, and Mishmish pins it up for you on a sheet. Thanks to 7Kamash."],
+      ["desk","The verses of a surah, joined","A new option in the settings of the verse: hear the surah as the reciter recorded it, with nothing cut between the verses. Thanks to motzaraj57-del."],
+      ["mishmish","Mishmish in a look","A saved look has the fur and the clothes of Mishmish and Notchi's weather in it too. And it can be calmer while the computer runs on its battery."],
+      ["dock","Lighter and steadier","Less work for your processor, icons in the dock that don't shake while they grow, and prayer times in Notchi that aren't cut off. Thanks to motzaraj57-del."]
+    ]
+  },
   "2.14.1": {
     "ar": [
       ["desk","أخف على المعالج","يقوم البرنامج بالعمل نفسه بجهد أقل، خصوصًا أثناء استعمال الجهاز. شكرًا لـ motzaraj57-del على هذه المساهمة."]
