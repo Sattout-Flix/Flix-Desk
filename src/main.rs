@@ -23,12 +23,12 @@ mod lay;
 mod look;
 mod looks;
 mod native;
+use native::show;
 mod near;
 mod net;
 mod notch;
 mod notes;
 mod numbers;
-mod panel;
 mod over;
 mod paint;
 mod pc;
@@ -64,7 +64,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use update::Updates;
 
@@ -93,18 +93,7 @@ impl App {
 fn change(app: &AppHandle, new: Settings) -> Result<(), String> {
     new.save(&setup::dir().join("settings.json"))?;
     let state = app.state::<App>();
-    let old = std::mem::replace(&mut *state.settings.lock().unwrap(), new.clone());
-    if let Some(window) = app.get_webview_window("main") {
-        if old.window_size != new.window_size {
-            panel::fit(&window, new.window_size);
-        }
-        if old.lang != new.lang {
-            panel::side(&window, new.lang == "ar");
-        }
-        if old.theme != new.theme {
-            panel::color(&window, new.theme == "light");
-        }
-    }
+    *state.settings.lock().unwrap() = new.clone();
     state.battery.apply(new.clone());
     state.desk.apply(&new);
     state.dock.apply(&new);
@@ -123,7 +112,6 @@ fn renew_menu(app: &AppHandle) {
     }
 }
 
-#[tauri::command]
 fn load(app: tauri::State<App>) -> Value {
     json!({
         "settings": app.settings(),
@@ -139,7 +127,6 @@ fn load(app: tauri::State<App>) -> Value {
     })
 }
 
-#[tauri::command]
 fn status(app: tauri::State<App>) -> Value {
     let s = app.engine.status();
     let (battery, devices) = app.battery.status();
@@ -167,29 +154,16 @@ fn status(app: tauri::State<App>) -> Value {
 }
 
 /// How Mishmish is, or nothing while it is away.
-#[tauri::command]
 async fn friend_state(app: tauri::State<'_, App>) -> Result<Option<mishmish::Status>, ()> {
     Ok(app.friend.state())
 }
 
 /// Fed, washed, called: what the person does with it.
-#[tauri::command]
 fn friend_do(app: tauri::State<App>, event: mishmish::Event) {
     app.friend.event(event);
 }
 
-#[tauri::command]
-async fn friend_pictures(looks: Vec<mishmish::Look>, width: u32, height: u32, falling: bool) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(friend::pictures(&looks, width, height, falling))
-}
-
-/// The clocks that belong to the wallpaper, as small pictures of them.
-#[tauri::command]
-async fn clock_samples(ink: String, other: String, text: String) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(clocks::samples(&ink, &other, &text))
-}
-
-/// One of them on the screen of a page.
+/// One of the clocks that belong to the wallpaper, on the screen of a page.
 #[tauri::command]
 async fn clock_art(app: AppHandle, window: WebviewWindow, asked: clocks::Asked) -> tauri::ipc::Response {
     let lies = app.state::<App>().desk.lies(window.label());
@@ -197,39 +171,27 @@ async fn clock_art(app: AppHandle, window: WebviewWindow, asked: clocks::Asked) 
 }
 
 /// All it can wear.
-#[tauri::command]
 fn friend_wardrobe() -> Value {
     friend::wardrobe()
 }
 
-#[tauri::command]
 fn save(app: AppHandle, settings: Value) -> Result<(), String> {
     change(&app, Settings::from_value(settings)?)
 }
 
-#[tauri::command]
 fn set_autostart(on: bool) -> Result<bool, String> {
     setup::set_autostart(on)?;
     Ok(setup::autostart())
 }
 
-#[tauri::command]
 fn restart_explorer(app: tauri::State<App>) {
     app.engine.restart_explorer();
 }
 
-/// The real Start menu stays open while its look is chosen, or no longer.
-#[tauri::command]
-fn hold_start(window: tauri::WebviewWindow, on: bool) {
-    if on { hold::start(window) } else { hold::stop() }
-}
-
-#[tauri::command]
 fn retry(app: tauri::State<App>) {
     app.engine.retry();
 }
 
-#[tauri::command]
 fn refresh_batteries(app: tauri::State<App>) {
     app.battery.refresh();
 }
@@ -241,7 +203,6 @@ fn desk_load(app: tauri::State<App>, window: WebviewWindow) -> Value {
 }
 
 /// Gets Corsair's own file, so that iCUE can be asked for the batteries.
-#[tauri::command]
 async fn get_icue(app: AppHandle) -> Result<(), String> {
     battery::fetch_icue()?;
     app.state::<App>().battery.refresh();
@@ -249,7 +210,6 @@ async fn get_icue(app: AppHandle) -> Result<(), String> {
 }
 
 /// Where the file comes from, and under which licence.
-#[tauri::command]
 fn icue_page() {
     process::open_page("https://github.com/CorsairOfficial/cue-sdk");
 }
@@ -329,7 +289,7 @@ fn edited(app: &AppHandle) {
     let state = app.state::<App>();
     let _ = app.emit("desk-edit", state.edit.lock().unwrap().state());
     let s = state.settings();
-    let _ = app.emit_to("main", "edited", json!({ "desk": s.desk, "dock": s.dock }));
+    let _ = app.emit("edited", json!({ "desk": s.desk, "dock": s.dock }));
 }
 
 /// One step of the arranging; `what` it is about.
@@ -395,14 +355,13 @@ fn desk_more(app: AppHandle, page: String) {
 }
 
 /// The dock goes back to its edge, on every screen.
-#[tauri::command]
 fn dock_reset(app: AppHandle) -> Result<(), String> {
     let mut s = app.state::<App>().settings();
     s.dock.places.clear();
     s.dock.sides.clear();
     let dock = s.dock.clone();
     change(&app, s)?;
-    let _ = app.emit_to("main", "dock", dock);
+    let _ = app.emit("dock", dock);
     Ok(())
 }
 
@@ -422,15 +381,8 @@ fn control_set(app: AppHandle, patch: Value) -> Result<(), String> {
     change(&app, Settings::from_value(all)?)
 }
 
-#[tauri::command]
 fn control_open() {
     control::open();
-}
-
-/// Switches or sets something of the computer.
-#[tauri::command]
-fn pc_do(app: tauri::State<App>, what: String, value: Value) {
-    app.pc.act(what, value);
 }
 
 /// What was changed in Notchi itself.
@@ -440,24 +392,21 @@ fn notch_set(app: AppHandle, patch: Value) -> Result<(), String> {
     let new = Settings::from_value(all)?;
     let notch = new.notch.clone();
     change(&app, new)?;
-    let _ = app.emit_to("main", "notch-set", notch);
+    let _ = app.emit("notch-set", notch);
     Ok(())
 }
 
 /// Opens it on one of its pages.
-#[tauri::command]
 fn notch_open(app: tauri::State<App>, page: String) {
     app.notch.open(&page);
 }
 
 /// A sound file of the person's own, chosen in Windows' dialog.
-#[tauri::command]
 async fn choose_sound(app: AppHandle) -> Option<String> {
     let path = app.dialog().file().add_filter("", &["mp3", "m4a", "ogg", "opus", "wav", "flac", "aac"]).blocking_pick_file()?;
     Some(path.into_path().ok()?.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
 async fn notes_list(ask: bool) -> Value {
     notes::list(ask)
 }
@@ -487,7 +436,6 @@ fn tell(app: &AppHandle, title: String, text: String, stay: bool) {
 }
 
 /// Shows and plays what happens at a prayer.
-#[tauri::command]
 fn prayer_try(app: tauri::State<App>) {
     app.notch.prayer();
 }
@@ -512,14 +460,7 @@ fn open_settings(app: AppHandle, page: Option<String>) {
     show(&app, page.as_deref().unwrap_or("desk"));
 }
 
-/// The picture of an item of the dock, as colors for a canvas.
-#[tauri::command]
-async fn dock_picture(item: DockItem, size: i32) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(dock::picture(&item, size.clamp(16, 256)).unwrap_or_default())
-}
-
 /// Something for the dock, chosen in Windows' own dialog.
-#[tauri::command]
 async fn dock_choose(app: AppHandle, folder: bool) -> Option<DockItem> {
     let dialog = app.dialog().file();
     let path = if folder { dialog.blocking_pick_folder() } else { dialog.blocking_pick_file() };
@@ -527,21 +468,11 @@ async fn dock_choose(app: AppHandle, folder: bool) -> Option<DockItem> {
 }
 
 /// A file that was dropped on the panel.
-#[tauri::command]
 async fn dock_item(path: String) -> DockItem {
     dock::item(&path)
 }
 
-#[tauri::command]
-async fn dock_icon(app: AppHandle, window: WebviewWindow) -> Option<String> {
-    let path = app.dialog().file().add_filter("", &["ico", "png", "jpg", "jpeg", "bmp", "exe", "dll"]).blocking_pick_file()?;
-    let path = path.into_path().ok()?.to_string_lossy().into_owned();
-    let many = [".exe", ".dll"].iter().any(|end| path.to_lowercase().ends_with(end));
-    if many { dock::choose_icon(window.hwnd().ok()?.0 as isize, &path) } else { Some(path) }
-}
-
 /// Looks for a new version now.
-#[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<update::Version>, String> {
     let new = app.state::<App>().updates.check()?;
     renew_menu(&app);
@@ -549,14 +480,12 @@ async fn check_update(app: AppHandle) -> Result<Option<update::Version>, String>
 }
 
 /// When it went well, the installer ends this program soon after.
-#[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     let updates = app.state::<App>().updates.clone();
-    updates.install(|percent| drop(app.emit_to("main", "update-progress", percent)))
+    updates.install(|percent| drop(app.emit("update-progress", percent)))
 }
 
 /// The pages of Flix Desk and of who made it.
-#[tauri::command]
 fn project_page(what: &str) {
     let page = match what {
         "flix" => "",
@@ -570,13 +499,11 @@ fn project_page(what: &str) {
 }
 
 /// Its own program does it, and tells this one when to end.
-#[tauri::command]
 fn uninstall() -> Result<(), String> {
     setup::uninstall()
 }
 
 /// Both return false if the person closed the file dialog.
-#[tauri::command]
 async fn export(app: AppHandle) -> Result<bool, String> {
     let file = app.dialog().file().add_filter("Flix Desk", &["json"]).set_file_name("Flix Desk.json").blocking_save_file();
     let Some(path) = file.and_then(|f| f.into_path().ok()) else { return Ok(false) };
@@ -594,7 +521,6 @@ fn pick(app: &AppHandle) -> Result<Option<Value>, String> {
 }
 
 /// The look alone, to give to someone else.
-#[tauri::command]
 async fn look_save(app: AppHandle) -> Result<bool, String> {
     let file = app.dialog().file().add_filter("Flix Desk", &["json"]).set_file_name("My look.json").blocking_save_file();
     let Some(path) = file.and_then(|f| f.into_path().ok()) else { return Ok(false) };
@@ -604,13 +530,11 @@ async fn look_save(app: AppHandle) -> Result<bool, String> {
     std::fs::write(&path, text).map(|_| true).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
 async fn look_open(app: AppHandle) -> Result<bool, String> {
     let Some(value) = pick(&app)? else { return Ok(false) };
     change(&app, look::wear(&app.state::<App>().settings(), &value)?).map(|_| true)
 }
 
-#[tauri::command]
 async fn import(app: AppHandle) -> Result<bool, String> {
     let Some(value) = pick(&app)? else { return Ok(false) };
     // As a copy of everything it would take the dock's icons and the city away.
@@ -637,9 +561,6 @@ fn quit(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
         native::close();
         let state = app.state::<App>();
         state.control.stop();
@@ -656,15 +577,8 @@ fn quit(app: &AppHandle) {
     });
 }
 
-#[tauri::command]
 fn stop(app: AppHandle) {
     quit(&app);
-}
-
-/// How much of the page is seen (src/panel.rs), before it hears of it by itself.
-#[tauri::command]
-async fn wide(window: tauri::WebviewWindow) -> f64 {
-    panel::wide(&window)
 }
 
 /// Someone has dragged the window to another size: kept for the next time.
@@ -677,54 +591,7 @@ fn sized(app: &AppHandle, wide: u32, tall: u32) {
         settings.clone()
     };
     let _ = new.save(&setup::dir().join("settings.json"));
-    let _ = app.emit_to("main", "window-size", (wide, tall));
-}
-
-/// The window is made when it's asked for and gone when it's closed, so that
-/// only the small part of Flix Desk stays in memory.
-fn show(app: &AppHandle, page: &str) {
-    let (app, page) = (app.clone(), page.to_owned());
-    std::thread::spawn(move || {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            if !page.is_empty() {
-                let _ = window.emit("page", &page);
-            }
-            return;
-        }
-        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App(format!("index.html#{page}").into()))
-            .title("Flix Desk")
-            .additional_browser_args(over::BROWSER)
-            .inner_size(panel::PANEL.0 as f64, panel::PANEL.1 as f64)
-            .resizable(true)
-            .maximizable(true)
-            .decorations(false)
-            .shadow(true)
-            .center()
-            .visible(false)
-            .build();
-        let Ok(window) = window else { return };
-        let own = app.clone();
-        let s = app.state::<App>().settings();
-        panel::color(&window, s.theme == "light");
-        panel::watch(&window, s.window_size, s.lang == "ar", move |wide, tall| sized(&own, wide, tall));
-        panel::open(&window, (s.window_wide, s.window_tall));
-        let _ = window.show();
-        let _ = window.set_focus();
-        // Nothing is drawn while it is minimised, and it needs less memory.
-        let (page, was) = (window.clone(), std::sync::atomic::AtomicBool::new(false));
-        window.on_window_event(move |event| {
-            if let WindowEvent::Resized(_) = event {
-                let webview: &tauri::Webview = page.as_ref();
-                let small = page.is_minimized().unwrap_or(false);
-                let _ = if small { webview.hide() } else { webview.show() };
-                if was.swap(small, std::sync::atomic::Ordering::Relaxed) != small {
-                    over::lean(&page, small);
-                }
-            }
-        });
-    });
+    let _ = app.emit("window-size", (wide, tall));
 }
 
 fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -733,8 +600,6 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let t = |a: &'static str, e: &'static str| if ar { a } else { e };
     let menu = Menu::new(app)?;
     menu.append(&MenuItem::with_id(app, "open", t("افتح Flix Desk", "Open Flix Desk"), true, None::<&str>)?)?;
-    // The window drawn by the program itself, to try beside the page in a browser.
-    menu.append(&MenuItem::with_id(app, "native", t("افتح الإعدادات الخفيفة (تجريبية)", "Open the light settings (preview)"), true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "arrange", t("رتّب سطح المكتب", "Arrange the desktop"), true, None::<&str>)?)?;
     if let Some(new) = app.state::<App>().updates.found() {
         menu.append(&MenuItem::with_id(app, "update", format!("{} {}", t("يوجد تحديث جديد:", "Update available:"), new.version), true, None::<&str>)?)?;
@@ -766,7 +631,6 @@ fn on_menu(app: &AppHandle, id: &str) {
     let mut s = app.state::<App>().settings();
     let on = match id {
         "open" | "update" => return show(app, ""),
-        "native" => return native::show(app, ""),
         "arrange" => return arrange(app, true),
         "restart" => return app.state::<App>().engine.restart_explorer(),
         "quit" => return quit(app),
@@ -853,13 +717,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            load, status, save, wide, set_autostart, restart_explorer, hold_start, retry, refresh_batteries, export, import, look_save, look_open, stop, uninstall,
-            check_update, install_update, project_page,
-            get_icue, icue_page, desk_load, desk_ready, desk_closed, desk_keep, desk_region, desk_through, desk_arrange, desk_cancel, desk_edit, desk_undo, desk_reset, desk_before, desk_pick, desk_more, desk_notify, prayer_try, recite, copy_text, open_verse, open_hadith, open_settings,
-            dock_picture, dock_choose, dock_item, dock_icon, dock_reset,
-            control_open, pc_do,
-            notch_open, choose_sound, notes_list,
-            friend_state, friend_do, friend_pictures, clock_samples, clock_art, friend_wardrobe
+            desk_load, desk_ready, desk_closed, desk_keep, desk_region, desk_through, desk_arrange, desk_cancel, desk_edit, desk_undo, desk_reset, desk_before, desk_pick, desk_more, desk_notify, recite, copy_text, open_verse, open_hadith, open_settings, clock_art
         ])
         // The cover of the music that plays.
         .register_uri_scheme_protocol("pc", |context, _| {
@@ -947,12 +805,12 @@ fn main() {
                 }
                 let dock = s.dock.clone();
                 let _ = change(&on, s);
-                let _ = on.emit_to("main", "dock", dock);
+                let _ = on.emit("dock", dock);
             });
             let on = handle.clone();
             let updates = Updates::start(&setup::dir(), settings.updates, move |new, tell| {
                 renew_menu(&on);
-                let _ = on.emit_to("main", "update", new);
+                let _ = on.emit("update", new);
                 if tell {
                     let ar = on.state::<App>().settings().lang == "ar";
                     let (title, text) = if ar { ("يوجد تحديث لـ Flix Desk", "افتح البرنامج واضغط حدّث الآن. النسخة") } else { ("Flix Desk has an update", "Open it and press Update now. Version") };

@@ -1,4 +1,18 @@
 {
+  "2.16.0": {
+    "ar": [
+      ["program","نافذة أخف بكثير","نافذة الإعدادات يرسمها البرنامج الآن بنفسه، بلا متصفح خلفها. شكلها كما هو، وتأخذ من الذاكرة أقل بكثير مما كانت تأخذ، وتفتح أسرع. شكرًا لـ motzaraj57-del الذي بدأها."],
+      ["mishmish","ورقة بالحجم الذي تريد","اسحبها من زاويتها لتطول أو تعرض، فتزيد أسطرها. والكلام الكثير يمرّ بعجلة الفأرة بدل أن يصغر، ولك أن تكبّر الخط أو الورقة كلها أو تصغّرهما."],
+      ["desk","قطع سطح المكتب بالصور","كل قطعة في صفحة سطح المكتب صارت صورة صغيرة منها، فتعرفها من نظرة."],
+      ["program","نقطة حمراء على الجديد","بعد كل تحديث تدلّك نقطة حمراء على مكان كل خيار جديد، وتختفي حين تزوره."]
+    ],
+    "en": [
+      ["program","A much lighter window","Flix Desk now draws its settings itself, with no browser behind them. They look the same, need far less memory and open faster. Thanks to motzaraj57-del, who began it."],
+      ["mishmish","A sheet of the size you like","Pull it by a corner to make it longer or wider, and it gets more lines. A long text rolls under the wheel instead of growing smaller, and you can make the letters or the whole sheet larger and smaller."],
+      ["desk","The desktop's pieces as pictures","On the Desktop page each piece is now a small picture of itself, so you know it at a glance."],
+      ["program","A red dot on what is new","After an update a red dot leads you to each new option, and goes once you have been there."]
+    ]
+  },
   "2.15.0": {
     "ar": [
       ["mishmish","ورقة تكتبها أنت","من قائمة مشمش: خذ منه ورقة واكتب عليها وعلّقها حيث تريد. بخمسة ألوان، أو قائمة مهام تشطب منها بنقرة. شكرًا لـ 7Kamash."],

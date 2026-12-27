@@ -10,6 +10,9 @@ const DEFAULTS: &str = include_str!("../defaults.json");
 /// The look of a new installation, as far as it differs from that.
 const FRESH: &str = include_str!("../fresh.json");
 
+/// How large the words of the settings are, in percent of what suits the screen.
+const SIZES: (u32, u32) = (80, 150);
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -657,8 +660,8 @@ impl Settings {
         // Until 2.3.0 the window and its words grew together: it stays as large as it was.
         if let Some(size) = value.get("windowSize").and_then(Value::as_u64).filter(|_| value.get("windowWide").is_none()) {
             let size = size.clamp(50, 300) as u32;
-            value["windowWide"] = (crate::panel::PANEL.0 * size / 100).into();
-            value["windowTall"] = (crate::panel::PANEL.1 * size / 100).into();
+            value["windowWide"] = (flixui::host::PANEL.0 * size / 100).into();
+            value["windowTall"] = (flixui::host::PANEL.1 * size / 100).into();
         }
         let mut all = base();
         merge(&mut all, value);
@@ -678,9 +681,9 @@ impl Settings {
         let f = &mut s.mishmish.own;
         (f.size, f.activity, f.volume) = (f.size.clamp(60, 300), f.activity.min(100), f.volume.min(100));
         f.name = f.name.chars().filter(|c| !c.is_control()).take(24).collect();
-        s.window_size = s.window_size.clamp(crate::panel::SIZES.0, crate::panel::SIZES.1);
-        s.window_wide = s.window_wide.clamp(crate::panel::LEAST.0, 20000);
-        s.window_tall = s.window_tall.clamp(crate::panel::LEAST.1, 20000);
+        s.window_size = s.window_size.clamp(SIZES.0, SIZES.1);
+        s.window_wide = s.window_wide.clamp(flixui::host::LEAST.0, 20000);
+        s.window_tall = s.window_tall.clamp(flixui::host::LEAST.1, 20000);
         if s.theme != "light" {
             s.theme = "dark".into();
         }

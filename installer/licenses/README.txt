@@ -13,8 +13,11 @@ The taskbar's look: after TranslucentTB: GPL-3.0
 File Explorer's look: ExplorerBlurMica.dll by Maplespe, unchanged: LGPL-3.0 (LGPL-3.0.txt)
   https://github.com/Maplespe/ExplorerBlurMica
 MinHook by Tsuda Kageyu: BSD-2-Clause (MinHook.txt)
-The window: Tauri: MIT or Apache-2.0
+The program's frame: Tauri: MIT or Apache-2.0
   https://github.com/tauri-apps/tauri
+The settings window: drawn with Skia: BSD-3-Clause, by way of rust-skia: MIT, and laid out by
+  Taffy: MIT; with ICU, HarfBuzz, libpng, libjpeg-turbo and zlib in it (Skia.txt)
+  https://skia.org, https://github.com/rust-skia/rust-skia, https://github.com/DioxusLabs/taffy
 Archivo fonts by Omnibus-Type: SIL Open Font License 1.1 (Archivo-OFL.txt)
 Amiri Quran, Noto Naskh Arabic and Scheherazade New fonts: SIL Open Font License 1.1
 Batteries of other makers' devices: the device files of Battery Hub, unchanged: MIT (battery-hub.txt)

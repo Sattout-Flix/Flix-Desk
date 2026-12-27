@@ -1,12 +1,14 @@
-//! The settings window drawn by Flix Desk itself (the flixui crate), without a browser: the
-//! same page, a tenth of the memory. What it asks is done here as the page's invoke() was,
-//! and what the program tells the page is told to it.
+//! The settings window, drawn by Flix Desk itself (the flixui crate) and without a browser.
+//! What it asks is done here, and what the program tells of is told to it. It is made when
+//! it's asked for and gone when it's closed.
 use crate::App;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Listener, Manager};
+use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+use windows_sys::Win32::System::SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION};
 use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE};
 
 /// What the program tells the page, by name, as app.js and panel-update.js listen for it.
@@ -80,7 +82,7 @@ pub fn show(app: &AppHandle, page: &str) {
             draw(&looks, w, h).unwrap_or_default().iter().map(|p| p.png().unwrap_or_default()).collect()
         });
         let dock: Arc<dyn Fn(&Value) -> Option<Vec<u8>> + Send + Sync> = Arc::new(|item: &Value| crate::dock::picture(&serde_json::from_value(item.clone()).ok()?, 64));
-        let opened = flixui::app::open(flixui::app::Program { read, scripts, ask, friend, dock, pictures, page: page.clone() }, tell);
+        flixui::app::open(flixui::app::Program { read, scripts, ask, friend, dock, pictures, page }, tell);
         for id in heard {
             app.unlisten(id);
         }
@@ -89,13 +91,20 @@ pub fn show(app: &AppHandle, page: &str) {
         // The Start menu kept open is let go with the window.
         crate::hold::stop();
         OPEN.store(false, Ordering::SeqCst);
-        // It got no settings to show: the page in the browser says what it can.
-        if !opened {
-            AGAIN.lock().unwrap().take();
-            return crate::show(&app, &page);
-        }
         again(&app);
+        // What the window used goes back to Windows, once its last threads are done.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if !OPEN.load(Ordering::SeqCst) {
+            give_back();
+        }
     });
+}
+
+/// Heaps keep what was freed for the next time. The program goes on for days
+/// without this window, so all of them let go of it.
+fn give_back() {
+    let about = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+    unsafe { HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, (&raw const about).cast(), size_of_val(&about)) };
 }
 
 /// Opens the window that was asked for while the last one was going.
@@ -127,7 +136,6 @@ fn answer(app: &AppHandle, name: &str, a: Value, pictures: &Mutex<HashMap<String
         "hold_start" => {
             let window = flixui::host::window() as usize;
             if on("on") && window != 0 {
-                // This window alone: the page in the browser holds its own.
                 let tell = TELL.lock().unwrap().clone();
                 crate::hold::start_on(window, move |what| {
                     if let Some(tell) = &tell {

@@ -6,7 +6,6 @@
 use crate::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use tauri::{Emitter, WebviewWindow};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{AppVisibility, IAppVisibility};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -78,14 +77,8 @@ pub fn stop() {
     TURN.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Until `stop`, or until the menu is closed. The page hears `held` with
-/// "open", "closed", or "failed" when Windows did not open it.
-pub fn start(window: WebviewWindow) {
-    let Ok(hwnd) = window.hwnd().map(|h| h.0 as usize) else { return };
-    start_on(hwnd, move |what| drop(window.emit_to("main", "held", what)));
-}
-
-/// The same for any window of the program's (`hwnd`): `tell` hears what `held` would say.
+/// Until `stop`, or until the menu is closed. `tell` hears "open", "closed", or
+/// "failed" when Windows did not open it.
 pub fn start_on(hwnd: usize, tell: impl Fn(&str) + Send + 'static) {
     let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {

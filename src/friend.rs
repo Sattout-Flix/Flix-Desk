@@ -240,6 +240,7 @@ impl Shared {
 /// How it looks with each of these, or as it falls with what carries it, as
 /// files one after the other: each has its length before it, in four bytes.
 /// Many at once are much faster than one by one. Nothing if one can't be drawn.
+#[cfg(test)]
 pub fn pictures(looks: &[Look], width: u32, height: u32, falling: bool) -> Vec<u8> {
     let draw = if falling { mishmish::portraits_falling } else { mishmish::portraits };
     let all = draw(looks, width.clamp(32, 1200), height.clamp(32, 1200)).unwrap_or_default();

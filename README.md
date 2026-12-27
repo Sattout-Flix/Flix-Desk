@@ -54,7 +54,7 @@ Right-click it for its card: how it is, four things to eat, a bath, a haircut, a
 
 **Now and then it writes you something**: a saying on a yellow sheet, with who said it. It holds the sheet up to you and pins it to the screen. Drag it where you like, or click it to take it down. In its settings you switch this on or off, set how long a sheet stays and how often one comes, and choose what it writes: verses, hadiths, good wishes, wise words, proverbs, or several of them by chance.
 
-**And you can write one yourself**: take a sheet from its right-click menu, write on it, choose its color out of five or make it a to-do list, and pin it anywhere. Click a box to tick it off. A reminder you set in Notchi comes on such a sheet too, when its time is up.
+**And you can write one yourself**: take a sheet from its right-click menu, write on it, choose its color out of five or make it a to-do list, and pin it anywhere. Pull it by a corner for more lines, and roll what finds no room with the wheel. Click a box to tick it off. A reminder you set in Notchi comes on such a sheet too, when its time is up.
 
 When it is tired, it flies to its bed in Notchi with its balloon, and it comes out again by itself when it is rested. Or put it to bed yourself: drag it to Notchi, and it stays there until you take it out or call it. It lies down and pulls up the blanket. **The room follows the real world**: morning, sunset or night in the window, with the rain, snow or sun of your city. When it is cold the blanket is a thick one up to its chin, and when it is hot there is a fan and no blanket. Click the window to draw the curtains: some of the sun still comes through the cloth, and at night the room gets darker still. The lamp and the ball are yours to play with, too.
 
@@ -156,7 +156,7 @@ Your wireless mouse, keyboard, headset and controller on the taskbar, and the ba
 
 ### Light on your computer
 
-The desktop, the dock, Notchi, the control center and Mishmish are drawn by Flix Desk itself. Only the settings and the frames for arranging the desktop are web pages, and they are gone from memory when you close them. On our computer Flix Desk then took about 46 MB in Task Manager, without Mishmish. Mishmish needs more while it is on the screen. During games everything keeps still.
+The desktop, the dock, Notchi, the control center and Mishmish are drawn by Flix Desk itself. So are the settings: no browser runs behind them. Only the frames for arranging the desktop are a web page, and it is gone from memory when you are done. On our computer Flix Desk then took about 46 MB in Task Manager, without Mishmish. Mishmish needs more while it is on the screen. During games everything keeps still.
 
 ### Six colors, or one of your own
 
@@ -230,7 +230,7 @@ You need [Rust](https://rustup.rs) (msvc), the Visual Studio Build Tools with a 
 git clone https://github.com/Sattout-Flix/Flix-Desk.git
 cd Flix-Desk
 ./build.sh        # makes Flix-Desk-Setup.exe
-cargo test
+cargo test -p flix-desk -p flixui
 ```
 
 To rebuild the DLLs too: `native/build.sh` with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), and `native/build-logo.bat`, `native/build-volume.bat` and `native/build-folders.bat` with the Build Tools (the last one needs the C++/WinRT headers of WinUI 3 in `WINUI`).
@@ -238,7 +238,8 @@ To rebuild the DLLs too: `native/build.sh` with [llvm-mingw](https://github.com/
 | Folder | What is in it |
 |---|---|
 | `src` | The program (Rust and [Tauri](https://tauri.app)): engine, settings, updates, dock, control center, Notchi, batteries |
-| `ui` | Its window; `ui/desk` is for arranging the desktop, and `ui/control` has the drawings that all parts share |
+| `flixui` | The settings window, drawn without a browser (Rust, Skia and Taffy) |
+| `ui` | Its words, colors and pictures; `ui/desk` is for arranging the desktop, and `ui/control` has the drawings that all parts share |
 | `mishmish` | Mishmish: how it thinks, moves, dresses and is drawn (Rust and Direct2D) |
 | `native` | What runs inside Windows' own processes (C++) |
 | `installer` | The setup and the uninstaller |
@@ -257,7 +258,8 @@ Flix Desk stands on the work of these people. Thank you.
 | [Maplespe](https://github.com/Maplespe) | [ExplorerBlurMica](https://github.com/Maplespe/ExplorerBlurMica), the look of File Explorer, unchanged (LGPL-3.0) |
 | [Battery Hub](https://github.com/battery-hub/battery-hub) | How the devices of many makers tell their battery level (MIT) |
 | [Tsuda Kageyu](https://github.com/TsudaKageyu) | [MinHook](https://github.com/TsudaKageyu/minhook) (BSD-2-Clause) |
-| [Tauri](https://github.com/tauri-apps/tauri) | The window (MIT or Apache-2.0) |
+| [Tauri](https://github.com/tauri-apps/tauri) | The frame of the program (MIT or Apache-2.0) |
+| [Skia](https://skia.org), [rust-skia](https://github.com/rust-skia/rust-skia) and [Taffy](https://github.com/DioxusLabs/taffy) | What draws the settings window and lays it out (BSD-3-Clause and MIT) |
 | [DelSkayn](https://github.com/DelSkayn) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | [rquickjs](https://github.com/DelSkayn/rquickjs) and QuickJS (MIT) |
 | [Martin Storsjö](https://github.com/mstorsjo) | [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), which builds the modules |
 | [Winstep Nexus](https://www.winstep.net/nexus.asp) | The idea of how a dock should feel. None of its code or pictures are in here |

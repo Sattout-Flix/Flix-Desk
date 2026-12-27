@@ -1,4 +1,4 @@
-//! Flix Desk's settings window, as ui/index.html and ui/app.js build it: the
+//! Flix Desk's settings window, as ui/app.js and its page built it: the
 //! frame, the side with its pages, and the first page. The same classes, so
 //! that the same sheet styles it.
 use crate::dom::{h, El};
@@ -599,7 +599,7 @@ impl Panel {
         true
     }
 
-    /// The whole window as it is now: index.html with what render() and live() put in it.
+    /// The whole window as it is now, with what render() and live() put in it.
     pub fn render(&self) -> El {
         self.colors.set(0);
         let dots = self.dots();

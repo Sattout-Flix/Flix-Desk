@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - run: node .github/release.js check "$GITHUB_REF_NAME"
-      - run: cargo test --locked
+      - run: cargo test --locked -p flix-desk -p flixui
       - run: cargo test --locked
         working-directory: installer
 

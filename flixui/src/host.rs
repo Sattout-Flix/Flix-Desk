@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const PANEL: (u32, u32) = (1220, 840);
 pub const LEAST: (u32, u32) = (980, 640);
 
-/// A screen without its taskbar, at 100 %, and its scaling: as src/panel.rs has it.
+/// A screen without its taskbar, at 100 %, and its scaling.
 #[derive(Clone, Copy, Debug)]
 pub struct Room {
     pub w: f64,
@@ -1187,5 +1187,50 @@ pub fn set_clipboard(text: &str) {
             }
         }
         CloseClipboard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How large the words may be (src/settings.rs).
+    const SIZES: (u32, u32) = (80, 150);
+
+    /// The screens people have: width and height, scaling.
+    const SCREENS: [(u32, u32, f64); 11] = [(1366, 768, 1.0), (1366, 768, 1.25), (1920, 1080, 1.0), (1920, 1080, 1.25), (1920, 1080, 1.5), (2560, 1440, 1.0), (2560, 1440, 1.25), (3840, 2160, 1.0), (3840, 2160, 1.5), (3840, 2160, 2.0), (5120, 1440, 1.0)];
+
+    fn room((w, h, scale): (u32, u32, f64)) -> Room {
+        Room { w: w as f64 / scale, h: h as f64 / scale - 48.0, scale }
+    }
+
+    #[test]
+    fn the_window_suits_the_screen() {
+        for s in SCREENS {
+            let (r, (w, h, scale)) = (room(s), s);
+            let (z, (pw, ph)) = (r.zoom(100), r.pixels(PANEL, r.zoom(100)));
+            println!("{w}x{h} at {scale}: zoom {z:.2}, {pw}x{ph}");
+            assert!((pw as f64) < 0.9 * w as f64 && (ph as f64) < 0.92 * h as f64 && z * scale >= 0.7);
+        }
+        assert_eq!(Room { w: 5120.0, h: 1404.0, scale: 1.0 }.zoom(100), 1.0);
+    }
+
+    #[test]
+    fn the_smallest_window_fits_with_words_of_any_size() {
+        for s in SCREENS {
+            for size in SIZES.0..=SIZES.1 {
+                let (r, z) = (room(s), room(s).zoom(size));
+                let (w, h) = r.pixels((10, 10), z);
+                assert!(w as f64 <= r.w * r.scale + 1.0 && h as f64 <= r.h * r.scale + 1.0, "{s:?} at {size}: {w}x{h}");
+                assert!((w as f64 / z / r.scale - LEAST.0 as f64).abs() < 1.5);
+            }
+        }
+    }
+
+    #[test]
+    fn it_opens_as_it_was_left_and_on_the_screen() {
+        let r = Room { w: 5120.0, h: 1392.0, scale: 1.0 };
+        assert_eq!(r.pixels((1700, 1000), 1.0), (1700, 1000));
+        assert_eq!(r.pixels((9000, 9000), 1.0), (4915, 1308));
     }
 }
