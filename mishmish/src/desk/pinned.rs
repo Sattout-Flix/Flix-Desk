@@ -2,14 +2,17 @@
 //! small window with a thread of its own that sleeps nearly all the time: a
 //! click takes it down, and it can be moved. One that the person wrote says
 //! what is done to it instead, and stays until it is told to go.
-use super::film::{hand, inside, under, Film};
+use super::film::{hand, inside, pointer, points, pulling, turned, under, Film, Roll};
+use super::writer::{pulled, What};
+use crate::draw::note::{on_sheet, painter, pulls, Cut, Letter};
+use crate::draw::painter::Painter;
 use crate::draw::picture::Picture;
 use crate::geom::{mix, smooth, v, V2};
 use crate::world::Screen;
 use std::cell::RefCell;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::INFINITE;
@@ -26,16 +29,20 @@ const ANEW: u32 = WM_APP + 4;
 /// How long it takes to come and to go.
 const COMES: f32 = 0.30;
 const GOES: f32 = 0.55;
+/// How long what draws it is kept after it was needed.
+const KEPT: Duration = Duration::from_secs(4);
 
 /// What is done to a sheet that the person wrote.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Done {
-    /// Where on its picture.
-    Clicked(V2),
+    /// Where on the sheet, and how many lines that was rolled up.
+    Clicked(V2, f32),
     /// With the right button.
     Asked,
     /// Where its pin is now.
     Moved(V2),
+    /// It has another size, and its pin is there.
+    Cut(Cut, V2),
     /// Its time is over.
     Over,
 }
@@ -45,7 +52,7 @@ type Tell = Box<dyn Fn(Done) + Send>;
 pub struct Pinned {
     window: isize,
     pub screen: String,
-    anew: Arc<Mutex<Option<Picture>>>,
+    anew: Arc<Mutex<Option<String>>>,
 }
 
 impl Pinned {
@@ -59,11 +66,11 @@ impl Pinned {
     }
 
     /// One that the person wrote, with its pin at this point of the desktop.
-    pub fn own(picture: Picture, pin: V2, at: V2, stays: u32, tell: impl Fn(Done) + Send + 'static) -> Option<Pinned> {
-        Self::hang(picture, pin, at - pin, 0.72, stays, Some(Box::new(tell)), under(at).name)
+    pub fn own(what: What, picture: Picture, pin: V2, at: V2, stays: u32, tell: impl Fn(Done) + Send + 'static) -> Option<Pinned> {
+        Self::hang(picture, pin, at - pin, 0.72, stays, Some((what, Box::new(tell))), under(at).name)
     }
 
-    fn hang(picture: Picture, pin: V2, corner: V2, from: f32, stays: u32, own: Option<Tell>, screen: String) -> Option<Pinned> {
+    fn hang(picture: Picture, pin: V2, corner: V2, from: f32, stays: u32, own: Option<(What, Tell)>, screen: String) -> Option<Pinned> {
         let (tell, told) = channel();
         let anew = Arc::new(Mutex::new(None));
         let its = anew.clone();
@@ -86,9 +93,14 @@ impl Pinned {
     }
 
     /// The same sheet with something else on it; it stays where it is.
-    pub fn redraw(&self, picture: Picture) {
-        *self.anew.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture);
+    pub fn write(&self, text: String) {
+        *self.anew.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
         self.tell(ANEW, 0);
+    }
+
+    #[cfg(test)]
+    pub fn window(&self) -> HWND {
+        HWND(self.window as _)
     }
 
     pub fn seen(&self, on: bool) {
@@ -122,19 +134,33 @@ unsafe extern "system" fn told(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             let _ = ReleaseCapture();
             return LRESULT(0);
         }
-        WM_MOUSEMOVE | WM_CAPTURECHANGED | WM_RBUTTONUP | WM_DISPLAYCHANGE | LEAVE | STAYS | SEEN | ANEW => {}
+        WM_MOUSEMOVE | WM_CAPTURECHANGED | WM_RBUTTONUP | WM_DISPLAYCHANGE | WM_MOUSEWHEEL | LEAVE | STAYS | SEEN | ANEW => {}
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_SETCURSOR => {
-            if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
-                SetCursor(Some(hand));
-            }
-            return LRESULT(1);
-        }
+        WM_SETCURSOR => return points(),
         WM_DPICHANGED | WM_ERASEBKGND => return LRESULT(0),
         _ => return DefWindowProcW(window, message, w, l),
     }
     TOLD.with_borrow_mut(|all| all.push((message, w.0)));
     LRESULT(0)
+}
+
+/// One that the person wrote. It can be drawn again here, for rolling and
+/// pulling it; what that needs is there only as long.
+struct Own {
+    what: What,
+    tell: Tell,
+    letter: Letter,
+    roll: Roll,
+    turned: f32,
+    painter: Option<(Painter, Instant)>,
+}
+
+/// What the hand has taken: all of it, a corner, or the mark at its side.
+enum Taken {
+    /// Where it was taken, where its corner was then, and whether it moved.
+    All(V2, V2, bool),
+    Corner(V2, Cut, f32),
+    Mark(V2, f32),
 }
 
 struct Sheet {
@@ -146,17 +172,21 @@ struct Sheet {
     home: V2,
     from: f32,
     stays: u32,
-    own: Option<Tell>,
-    anew: Arc<Mutex<Option<Picture>>>,
+    own: Option<Own>,
+    anew: Arc<Mutex<Option<String>>>,
     begun: Instant,
     /// Since when it goes.
     goes: Option<Instant>,
-    /// Where it was taken, where its corner was then, and whether it moved.
-    hand: Option<(V2, V2, bool)>,
+    hand: Option<Taken>,
 }
 
 impl Sheet {
-    fn new(picture: Picture, pin: V2, corner: V2, from: f32, stays: u32, own: Option<Tell>, anew: Arc<Mutex<Option<Picture>>>) -> Result<Sheet> {
+    fn new(picture: Picture, pin: V2, corner: V2, from: f32, stays: u32, own: Option<(What, Tell)>, anew: Arc<Mutex<Option<String>>>) -> Result<Sheet> {
+        pointer(IDC_HAND);
+        let own = match own {
+            Some((what, tell)) => Some(Own { letter: what.letter()?, what, tell, roll: Roll::default(), turned: 0.0, painter: None }),
+            None => None,
+        };
         let film = Film::new(w!("Mishmish.Note"), told, false, corner, (picture.width, picture.height))?;
         let mut sheet = Sheet { film, picture, pin, corner, home: corner, from, stays, own, anew, begun: Instant::now(), goes: None, hand: None };
         sheet.fit();
@@ -197,6 +227,55 @@ impl Sheet {
         self.film.show(self.corner + v(0.0, down), alpha)
     }
 
+    fn tell(&self, done: Done) {
+        if let Some(own) = &self.own {
+            (own.tell)(done);
+        }
+    }
+
+    /// From where the pointer is to the point of the sheet.
+    fn on(&self, p: V2) -> V2 {
+        self.own.as_ref().map_or(p, |own| on_sheet(p - self.corner, own.what.cut.half(), own.what.by()))
+    }
+
+    /// Drawn again; the pin stays where it is.
+    fn anew(&mut self) -> Result<()> {
+        let Some(own) = &mut self.own else { return Ok(()) };
+        let mut painter = match own.painter.take() {
+            Some((painter, _)) => painter,
+            None => painter()?,
+        };
+        let (picture, pin) = own.what.drawn(&mut painter, &own.letter, own.roll.now)?;
+        own.painter = Some((painter, Instant::now()));
+        self.film.resize((picture.width, picture.height))?;
+        self.corner += self.pin - pin;
+        (self.picture, self.pin) = (picture, pin);
+        self.paint(1.0);
+        self.show(1.0, 0.0)
+    }
+
+    fn cut(&mut self, cut: Cut) -> Result<()> {
+        let Some(own) = &mut self.own else { return Ok(()) };
+        if cut == own.what.cut {
+            return Ok(());
+        }
+        own.what.cut = cut;
+        own.letter = own.what.letter()?;
+        own.roll.set(own.roll.aim(), own.letter.most());
+        self.anew()
+    }
+
+    /// It has its size: all of it is on the screen, and that is kept.
+    fn settled(&mut self) {
+        self.home = self.corner;
+        self.fit();
+        self.home = self.corner;
+        let _ = self.show(1.0, 0.0);
+        if let Some(own) = &self.own {
+            self.tell(Done::Cut(own.what.cut, self.corner + self.pin));
+        }
+    }
+
     /// Until it has gone. It goes upwards: what is on it isn't thrown to the
     /// ground.
     fn run(&mut self) {
@@ -205,9 +284,13 @@ impl Sheet {
             self.paint(1.0);
             let _ = self.show(1.0, 0.0);
         }
+        // Something else is on it than what is seen.
+        let mut new = false;
         loop {
             let left = if self.stays == 0 { f32::INFINITY } else { self.stays as f32 - self.begun.elapsed().as_secs_f32() };
-            let wait = if !grown || self.goes.is_some() { 15 } else if self.hand.is_some() || left > 86_400.0 * 20.0 { INFINITE } else { (left.max(0.0) * 1000.0).ceil() as u32 };
+            let kept = self.own.as_ref().and_then(|o| o.painter.as_ref()).map(|(_, since)| KEPT.saturating_sub(since.elapsed()));
+            let rolls = self.own.as_ref().is_some_and(|o| o.roll.moves());
+            let wait = if !grown || self.goes.is_some() || rolls { 15 } else if let (Some(kept), None) = (kept, &self.hand) { (kept.as_millis() as u32 + 1).min((left.clamp(0.0, 60.0) * 1000.0) as u32 + 1) } else if self.hand.is_some() || left > 86_400.0 * 20.0 { INFINITE } else { (left.max(0.0) * 1000.0).ceil() as u32 };
             unsafe {
                 MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 let mut message = MSG::default();
@@ -215,15 +298,29 @@ impl Sheet {
                     DispatchMessageW(&message);
                 }
             }
+            if let (Some(own), true, None) = (&mut self.own, kept.is_some_and(|k| k.is_zero()), &self.hand) {
+                own.painter = None;
+            }
+            let mut pull = None;
             let mut leaves = left <= 0.0 && self.hand.is_none() && self.goes.is_none();
-            if let (true, Some(tell)) = (leaves, &self.own) {
-                tell(Done::Over);
+            if leaves {
+                self.tell(Done::Over);
             }
             for (message, w) in TOLD.take() {
                 match message {
-                    WM_LBUTTONDOWN => self.hand = Some((hand(), self.corner, false)),
-                    WM_MOUSEMOVE => {
-                        if let Some((from, corner, moved)) = &mut self.hand {
+                    WM_LBUTTONDOWN => {
+                        let on = self.on(hand());
+                        let own = self.own.as_ref().filter(|_| grown && self.goes.is_none());
+                        self.hand = Some(match own.and_then(|o| pulls(on, o.what.cut.half())) {
+                            Some(side) => Taken::Corner(hand(), own.map(|o| o.what.cut).unwrap_or_default(), side),
+                            None => match own.filter(|o| o.letter.on_mark(on)) {
+                                Some(own) => Taken::Mark(on, own.roll.now),
+                                None => Taken::All(hand(), self.corner, false),
+                            },
+                        });
+                    }
+                    WM_MOUSEMOVE => match &mut self.hand {
+                        Some(Taken::All(from, corner, moved)) => {
                             let off = hand() - *from;
                             *moved |= off.len() > 5.0;
                             if *moved && self.goes.is_none() {
@@ -231,36 +328,91 @@ impl Sheet {
                                 let _ = self.show(1.0, 0.0);
                             }
                         }
-                    }
-                    WM_LBUTTONUP => match (self.hand.take(), &self.own) {
-                        (Some((.., true)), Some(tell)) => {
-                            self.home = self.corner;
-                            tell(Done::Moved(self.corner + self.pin));
+                        Some(Taken::Corner(from, cut, side)) => {
+                            let (screen, by) = (under(*from).all, self.own.as_ref().map_or(1.0, |o| o.what.by()));
+                            pull = Some(pulled(*cut, hand() - *from, *side, by, v(screen.right - screen.left, screen.bottom - screen.top)));
                         }
-                        (Some((from, corner, false)), Some(tell)) => tell(Done::Clicked(from - corner)),
+                        Some(Taken::Mark(from, up)) => {
+                            let (from, up, on) = (*from, *up, self.on(hand()));
+                            if let Some(own) = &mut self.own {
+                                own.roll.to(up + own.letter.rolled(on.y - from.y), own.letter.most());
+                            }
+                        }
+                        None => {
+                            let side = self.own.as_ref().and_then(|o| pulls(self.on(hand()), o.what.cut.half()));
+                            pointer(side.map_or(IDC_HAND, pulling));
+                        }
+                    },
+                    WM_MOUSEWHEEL if grown && self.goes.is_none() => {
+                        let (notches, ctrl) = turned(w);
+                        if let Some(own) = &mut self.own {
+                            if ctrl {
+                                own.turned += notches;
+                                if own.turned.abs() >= 1.0 {
+                                    let cut = own.what.cut;
+                                    let next = Cut { size: Cut::next(&Cut::SIZES, cut.size, own.turned > 0.0), ..cut };
+                                    own.turned = 0.0;
+                                    if next != cut && self.cut(next).is_ok() {
+                                        self.settled();
+                                    }
+                                }
+                            } else {
+                                own.roll.wheel(notches, own.letter.most());
+                            }
+                        }
+                    }
+                    WM_MOUSEWHEEL => {}
+                    WM_LBUTTONUP => match self.hand.take() {
+                        Some(Taken::Corner(from, cut, _)) => {
+                            if let Some(cut) = pull.take() {
+                                let _ = self.cut(cut);
+                            }
+                            // Only clicked there: that is a click like any other.
+                            if self.own.as_ref().is_some_and(|o| o.what.cut != cut) {
+                                self.settled();
+                            } else {
+                                self.tell(Done::Clicked(self.on(from), 0.0));
+                            }
+                        }
+                        Some(Taken::All(.., true)) if self.own.is_some() => {
+                            self.home = self.corner;
+                            self.tell(Done::Moved(self.corner + self.pin));
+                        }
+                        Some(Taken::All(from, _, false)) if self.own.is_some() => {
+                            let up = self.own.as_ref().map_or(0.0, |o| o.roll.now);
+                            self.tell(Done::Clicked(self.on(from), up));
+                        }
                         // A click, and no way.
-                        (taken, _) => leaves |= taken.is_some_and(|(_, _, moved)| !moved),
+                        taken => leaves |= matches!(taken, Some(Taken::All(.., false))),
                     },
                     WM_CAPTURECHANGED => self.hand = None,
                     STAYS => self.stays = w as u32,
                     ANEW => {
-                        let new = self.anew.lock().unwrap_or_else(|e| e.into_inner()).take();
-                        if let Some(new) = new.filter(|n| (n.width, n.height) == (self.picture.width, self.picture.height)) {
-                            self.picture = new;
-                            if grown && self.goes.is_none() {
-                                self.paint(1.0);
-                                let _ = self.show(1.0, 0.0);
+                        let text = self.anew.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let (Some(own), Some(text)) = (&mut self.own, text) {
+                            own.what.text = text;
+                            if let Ok(letter) = own.what.letter() {
+                                own.letter = letter;
                             }
+                            new = true;
                         }
                     }
                     SEEN => drop(unsafe { ShowWindow(self.film.window, if w == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE }) }),
-                    WM_RBUTTONUP if self.own.is_some() => self.own.iter().for_each(|tell| tell(Done::Asked)),
+                    WM_RBUTTONUP if self.own.is_some() => self.tell(Done::Asked),
                     WM_DISPLAYCHANGE if self.own.is_some() => {
                         self.fit();
                         let _ = self.show(1.0, 0.0);
                     }
                     _ => leaves = true,
                 }
+            }
+            if let Some(cut) = pull {
+                let _ = self.cut(cut);
+            }
+            new |= self.own.as_mut().is_some_and(|o| o.roll.step());
+            if new && grown && self.goes.is_none() {
+                let _ = self.anew();
+                new = false;
             }
             if leaves && self.goes.is_none() {
                 self.goes = Some(Instant::now());
@@ -288,7 +440,6 @@ impl Sheet {
 fn it_hangs_on_the_real_glass() {
     use crate::settings::{Notes, Settings};
     use crate::Event;
-    use std::time::Duration;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::RECT;
     let nap = |secs: f32| std::thread::sleep(Duration::from_secs_f32(secs));
