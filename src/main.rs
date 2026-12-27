@@ -22,6 +22,7 @@ mod ink;
 mod lay;
 mod look;
 mod looks;
+mod native;
 mod near;
 mod net;
 mod notch;
@@ -725,6 +726,8 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let t = |a: &'static str, e: &'static str| if ar { a } else { e };
     let menu = Menu::new(app)?;
     menu.append(&MenuItem::with_id(app, "open", t("افتح Flix Desk", "Open Flix Desk"), true, None::<&str>)?)?;
+    // The window drawn by the program itself, to try beside the page in a browser.
+    menu.append(&MenuItem::with_id(app, "native", t("افتح الإعدادات الخفيفة (تجريبية)", "Open the light settings (preview)"), true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "arrange", t("رتّب سطح المكتب", "Arrange the desktop"), true, None::<&str>)?)?;
     if let Some(new) = app.state::<App>().updates.found() {
         menu.append(&MenuItem::with_id(app, "update", format!("{} {}", t("يوجد تحديث جديد:", "Update available:"), new.version), true, None::<&str>)?)?;
@@ -756,6 +759,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     let mut s = app.state::<App>().settings();
     let on = match id {
         "open" | "update" => return show(app, ""),
+        "native" => return native::show(app, ""),
         "arrange" => return arrange(app, true),
         "restart" => return app.state::<App>().engine.restart_explorer(),
         "quit" => return quit(app),

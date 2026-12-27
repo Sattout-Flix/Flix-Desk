@@ -1,0 +1,42 @@
+[package]
+name = "flixui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Flix Desk's own window, drawn by itself: what the settings page was, without a browser"
+
+# Skia draws as the page was drawn in the browser: it is the same engine.
+# Taffy lays it out as the page's flex and grid did.
+[dependencies]
+skia-safe = { version = "0.159", features = ["textlayout"] }
+taffy = "0.17"
+serde_json = { version = "1", features = ["preserve_order"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Globalization",
+  "Win32_Graphics_Gdi",
+  "Win32_Networking_WinHttp",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_Security",
+  "Win32_System_Performance",
+  "Win32_System_Threading",
+  "Win32_System_Environment",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Time",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# The window on its own (examples/home.rs) draws Mishmish and tells what it can wear, as the program does.
+[dev-dependencies]
+mishmish = { path = "../mishmish" }

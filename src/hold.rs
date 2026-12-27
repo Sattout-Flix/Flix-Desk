@@ -81,8 +81,13 @@ pub fn stop() {
 /// Until `stop`, or until the menu is closed. The page hears `held` with
 /// "open", "closed", or "failed" when Windows did not open it.
 pub fn start(window: WebviewWindow) {
-    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     let Ok(hwnd) = window.hwnd().map(|h| h.0 as usize) else { return };
+    start_on(hwnd, move |what| drop(window.emit_to("main", "held", what)));
+}
+
+/// The same for any window of the program's (`hwnd`): `tell` hears what `held` would say.
+pub fn start_on(hwnd: usize, tell: impl Fn(&str) + Send + 'static) {
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let own = hwnd as HWND;
         let shell: Option<IAppVisibility> = unsafe {
@@ -90,7 +95,6 @@ pub fn start(window: WebviewWindow) {
             CoCreateInstance(&AppVisibility, None, CLSCTX_ALL).ok()
         };
         let shell = shell.as_ref();
-        let tell = |what: &str| { let _ = window.emit_to("main", "held", what); };
         // While it is still the window in use: only that one may hand the front on.
         let mut good = seen(shell) || open(shell);
         if good {
