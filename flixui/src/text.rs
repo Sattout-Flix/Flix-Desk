@@ -216,12 +216,13 @@ impl Fonts {
             }
             let slant = if s.italic { font_style::Slant::Italic } else { font_style::Slant::Upright };
             let style = FontStyle::new((s.font_weight as i32).into(), font_style::Width::NORMAL, slant);
-            let faces = self.collection.clone().find_typefaces(&self.families(s), style);
+            let families = self.families(s);
+            let faces = self.collection.clone().find_typefaces(&families, style);
             let size = s.font_size * scale;
             let mut last: Option<u32> = None;
             for c in w.chars().filter(|c| !c.is_whitespace() && !c.is_control()) {
                 let u = c as i32;
-                let face = faces.iter().find(|f| f.unichar_to_glyph(u) != 0).cloned().or_else(|| self.collection.clone().default_fallback_char(u, style, "", None));
+                let face = faces.iter().find(|f| f.unichar_to_glyph(u) != 0).cloned().or_else(|| self.collection.clone().default_fallback_char_and_families(u, &families, style, "", None));
                 let Some(face) = face else {
                     continue;
                 };
