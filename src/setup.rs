@@ -4,6 +4,7 @@ use crate::process::wide;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_PATCH, RESTART_NO_REBOOT};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForMultipleObjects, EVENT_MODIFY_STATE, INFINITE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SendNotifyMessageW, HWND_BROADCAST, WM_SETTINGCHANGE};
@@ -102,6 +103,16 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     };
     crate::early::keep();
     if code == ERROR_SUCCESS || !on && !autostart() { Ok(()) } else { Err(format!("registry error {code}")) }
+}
+
+/// Has Windows start Flix Desk again after a crash, or when it was closed because
+/// it didn't answer: before, everything it draws was gone until somebody
+/// started it. Not after an end that was asked for, and Windows itself sees to
+/// it that one that fails within its first minute doesn't come again and again.
+pub fn come_back() {
+    if !trial() {
+        unsafe { RegisterApplicationRestart(wide("--tray").as_ptr(), RESTART_NO_PATCH | RESTART_NO_REBOOT) };
+    }
 }
 
 /// At sign-in Flix Desk can be there before the taskbar is.

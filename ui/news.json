@@ -1,4 +1,16 @@
 {
+  "2.16.1": {
+    "ar": [
+      ["notch","الثلج لا يعلّق البرنامج","مع الثلج المتكدس كان جزء من الشاشة يبيضّ أحيانًا وتظهر رسالة أن البرنامج لا يستجيب. لن يحدث هذا بعد الآن. شكرًا لـ motzaraj57-del."],
+      ["explorer","زجاج المجلدات يبقى","كان فتح مجلد من برنامج آخر يُحسب خطأً انهيارًا، فيختفي شكل الزجاج من نوافذ المجلدات أحيانًا ولا يعود. صار يبقى."],
+      ["program","يعود وحده","إن توقف البرنامج فجأة يعيد Windows تشغيله، فلا يبقى سطح المكتب بلا قطعه."]
+    ],
+    "en": [
+      ["notch","Snow no longer holds the program up","With snow that settles, part of the screen could turn white, with a message that the program doesn't answer. That is over. Thanks to motzaraj57-del."],
+      ["explorer","The glass of folders stays","Opening a folder from another program was mistaken for a crash, and folder windows could lose their glass look for good. Now it stays."],
+      ["program","It comes back by itself","Should the program ever stop suddenly, Windows starts it again, so the desktop isn't left without its pieces."]
+    ]
+  },
   "2.16.0": {
     "ar": [
       ["program","نافذة أخف بكثير","نافذة الإعدادات يرسمها البرنامج الآن بنفسه، بلا متصفح خلفها. شكلها كما هو، وتأخذ من الذاكرة أقل بكثير مما كانت تأخذ، وتفتح أسرع. شكرًا لـ motzaraj57-del الذي بدأها."],

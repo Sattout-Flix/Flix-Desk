@@ -848,6 +848,7 @@ fn main() {
                 show(&handle, "");
             }
             early::keep();
+            setup::come_back();
             // An update that got this far, and doesn't end right away, is good.
             if std::env::args().any(|a| a == "--updated") {
                 std::thread::spawn(|| {

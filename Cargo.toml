@@ -1,7 +1,7 @@
 # Flix Desk: one program for the look of Windows. GPL-3.0-or-later, as the modules in native/mods are.
 [package]
 name = "flix-desk"
-version = "2.16.0"
+version = "2.16.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -65,6 +65,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Ole",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
+  "Win32_System_Recovery",
   "Win32_System_Registry",
   "Win32_System_SystemServices",
   "Win32_System_SystemInformation",

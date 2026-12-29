@@ -347,6 +347,15 @@ fn unpack(dir: &Path) -> Result<PathBuf, String> {
     Ok(engine)
 }
 
+/// Was that end a crash? Explorer's own code after one is not always one of
+/// Windows' errors, and the one with the taskbar doesn't end by itself. But an
+/// `explorer.exe C:\folder` that a program starts only hands the folder to the
+/// one that is there, and then always ends with 1: that is no crash, and must
+/// not cost the folder windows their look.
+fn crashed(program: &str, code: u32, shell: bool) -> bool {
+    code >= 0xC000_0000 || program == "explorer.exe" && (shell || code > 1)
+}
+
 /// Restarts of Explorer that aren't over. Flix Desk may not end before: there
 /// would be no taskbar and no desktop.
 static RESTARTS: AtomicU32 = AtomicU32::new(0);
@@ -457,7 +466,7 @@ struct Worker {
     paused: Vec<String>,
     /// Parts that are out for the same reason, while the others go on.
     halted: Vec<Part>,
-    halted_after: u32,
+    halted_after: Vec<Instant>,
     /// Whose names were asked for already.
     asked: Vec<Part>,
     restarting: Option<Instant>,
@@ -493,7 +502,7 @@ impl Worker {
             crashes: HashMap::new(),
             paused: Vec::new(),
             halted: Vec::new(),
-            halted_after: 0,
+            halted_after: Vec::new(),
             asked: Vec::new(),
             restarting: None,
             settings: None,
@@ -511,7 +520,7 @@ impl Worker {
                     self.paused.clear();
                     self.crashes.clear();
                     self.halted.clear();
-                    self.halted_after = 0;
+                    self.halted_after.clear();
                     for load in self.targets.iter_mut().flat_map(|t| t.loads.values_mut()) {
                         load.next = Instant::now();
                     }
@@ -689,18 +698,18 @@ impl Worker {
         for t in gone {
             self.seen.retain(|p| *p != t.process.pid);
             let ours = self.restarting.is_some_and(|at| at.elapsed() < Duration::from_secs(15));
-            // Explorer's own code after a crash is not always one of Windows'
-            // errors. The one with the taskbar doesn't end by itself either.
             let (code, folders) = (t.process.ended(), t.loads.get(&Part::Folders).is_some_and(|l| l.base != 0));
-            let crashed = code >= 0xC000_0000 || t.program == "explorer.exe" && (code != 0 || t.loads.get(&Part::Taskbar).is_some_and(|l| l.base != 0));
-            if ours || !crashed || t.fitted.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
+            let shell = t.loads.get(&Part::Taskbar).is_some_and(|l| l.base != 0);
+            if ours || !crashed(&t.program, code, shell) || t.fitted.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
                 continue;
             }
             self.log.add(&format!("{} {} ended with {code:#x} soon after it was styled", t.program, t.process.pid));
             // It reaches deepest into Explorer: it goes first, and the rest stays.
             if folders && !self.halted.contains(&Part::Folders) {
-                self.halted_after += 1;
-                if self.halted_after >= 2 {
+                // Two within a while: one today and one tomorrow say nothing.
+                self.halted_after.retain(|at| at.elapsed() < Duration::from_secs(600));
+                self.halted_after.push(Instant::now());
+                if self.halted_after.len() >= 2 {
                     self.log.add("the glass look of folder windows: switched off after 2 crashes");
                     self.halted.push(Part::Folders);
                 }
@@ -979,6 +988,15 @@ mod tests {
             let names = exports(m.bytes);
             assert!(names.contains_key("DllGetClassObject") && names.contains_key("DllCanUnloadNow"), "{}", m.file);
         }
+    }
+
+    /// Opening a folder from another program isn't a crash of Explorer.
+    #[test]
+    fn a_folder_that_is_handed_over_is_no_crash() {
+        assert!(!crashed("explorer.exe", 1, false) && !crashed("explorer.exe", 0, false));
+        assert!(crashed("explorer.exe", 1, true) && crashed("explorer.exe", 0, true));
+        assert!(crashed("explorer.exe", 0xC000_0005, false) && crashed("explorer.exe", 0x8000_0003, false));
+        assert!(!crashed("systemsettings.exe", 1, false) && crashed("systemsettings.exe", 0xC000_0005, false));
     }
 
     /// Built after the last change of what it is built from: the two that are
