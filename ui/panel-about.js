@@ -3,6 +3,7 @@ const ABOUT_ICON = {
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
   code: '<path d="M8.500 7.500L4 12l4.500 4.500M15.500 7.500L20 12l-4.500 4.500M13.500 5l-3 14"/>',
   tag: '<path d="M4 5.500A1.500 1.500 0 0 1 5.500 4h6l8 8a1.500 1.500 0 0 1 0 2.100l-5.400 5.400a1.500 1.500 0 0 1-2.100 0l-8-8z"/><path d="M8.300 8.300h.01"/>',
+  web: '<circle cx="12" cy="12" r="9"/><path d="M3.500 9.500h17M3.500 14.500h17M12 3c2.600 2.500 3.900 5.500 3.900 9s-1.300 6.500-3.900 9c-2.600-2.500-3.900-5.500-3.900-9S9.400 5.500 12 3z"/>',
   talk: '<path d="M4 6.500A2.500 2.500 0 0 1 6.500 4h11A2.500 2.500 0 0 1 20 6.500v7a2.500 2.500 0 0 1-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 0 1 4 13.500z"/>',
   paper: '<path d="M6 3.500h8l4.500 4.500v12.500H6zM14 3.500V8h4.500M9 12.500h6M9 16h6"/>',
 };
@@ -10,6 +11,7 @@ const ABOUT_TEXT = {
   ar: {
     about: 'حول', 'about.lead': 'من صنع البرنامج، وأين مشروعه، وعلى ماذا بُني.', 'about.by': 'من صنع فليكس',
     'about.text': 'يجمع Flix Desk شكل ويندوز كله في برنامج واحد: الشريط والقوائم وسطح المكتب وشريط الأيقونات ولوحة التحكم ونوتشي.',
+    'about.site': 'موقع البرنامج', 'about.site.note': 'جولة بالصور، وتجربة لأشكال الساعة',
     'about.flix': 'فليكس على GitHub', 'about.project': 'المشروع على GitHub', 'about.project.note': 'الكود مفتوح للجميع، ومعه الشرح والصور',
     'about.version': 'الإصدار', 'about.news': 'ما الجديد', 'about.releases': 'كل الإصدارات', 'about.releases.note': 'كل نسخة وما تغيّر فيها',
     'about.issues': 'لديك مشكلة أو فكرة؟', 'about.issues.note': 'اكتبها على صفحة المشروع', 'about.license': 'الرخصة', 'about.license.note': 'GPL-3.0: مجاني، ويمكنك تعديله ومشاركته بالرخصة نفسها',
@@ -18,6 +20,7 @@ const ABOUT_TEXT = {
   en: {
     about: 'About', 'about.lead': 'Who made the program, where its project is, and what it is built on.', 'about.by': 'Made by Flix',
     'about.text': 'Flix Desk brings the whole look of Windows into one program: the taskbar, the menus, the desktop, the dock, the control center and Notchi.',
+    'about.site': 'The website', 'about.site.note': 'A tour in pictures, and the clock looks to try',
     'about.flix': 'Flix on GitHub', 'about.project': 'The project on GitHub', 'about.project.note': 'The code is open to everyone, with a guide and pictures',
     'about.version': 'Version', 'about.news': "What's new", 'about.releases': 'All versions', 'about.releases.note': 'Each one, and what changed in it',
     'about.issues': 'A problem or an idea?', 'about.issues.note': "Write it on the project's page", 'about.license': 'License', 'about.license.note': 'GPL-3.0: free, and yours to change and share under the same license',
@@ -53,6 +56,7 @@ function aboutPage() {
       link('flix', 'about.flix', 'go')),
     h('div', { className: 'rows' },
       line('tag', 'about.version', h('button', { className: 'ghost', textContent: t('about.news'), onclick: () => news(true) }), link('releases', 'about.releases')),
+      line('web', 'about.site', link(S.lang === 'en' ? 'site-en' : 'site', 'about.open')),
       line('code', 'about.project', link('project', 'about.open')),
       line('talk', 'about.issues', link('issues', 'about.write')),
       line('paper', 'about.license', link('license', 'about.open'))),

@@ -363,6 +363,7 @@ impl Panel {
                 .child(link("about.flix", "go")))
             .child(h("div").class("rows")
                 .child(line("tag", "about.version", vec![link("about.news", "ghost"), link("about.releases", "ghost")]))
+                .child(line("web", "about.site", vec![open(if en { "site-en" } else { "site" })]))
                 .child(line("code", "about.project", vec![open("project")]))
                 .child(line("talk", "about.issues", vec![link("about.write", "ghost")]))
                 .child(line("paper", "about.license", vec![open("license")])))

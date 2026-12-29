@@ -487,7 +487,10 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 
 /// The pages of Flix Desk and of who made it.
 fn project_page(what: &str) {
+    const SITE: &str = "https://sattout-flix.github.io/Flix-Desk/";
     let page = match what {
+        "site" => return process::open_page(SITE),
+        "site-en" => return process::open_page(&format!("{SITE}en/")),
         "flix" => "",
         "releases" => "/Flix-Desk/releases",
         "issues" => "/Flix-Desk/issues",

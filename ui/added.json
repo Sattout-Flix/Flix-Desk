@@ -1,4 +1,7 @@
 {
+  "2.17.0": [
+    { "id": "about.site", "at": "about", "row": "about.site" }
+  ],
   "2.15.0": [
     { "id": "desk.joined", "at": "desk:verse", "row": "k.joined" },
     { "id": "notch.remind.random", "at": "notch:remind", "row": "o.remind.how" },

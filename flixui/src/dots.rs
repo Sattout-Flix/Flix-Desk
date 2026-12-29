@@ -81,7 +81,8 @@ impl Dots {
         } else if is("piece") {
             part(attr(el, "data-item"))
         } else if is("row") {
-            let name = el.kids.first().and_then(|label| label.kids.first()).and_then(|b| b.text.as_ref().or(b.kids.first()?.text.as_ref()));
+            // On some pages an icon stands before the label.
+            let name = el.kids.iter().find(|k| k.classes.iter().any(|c| c == "label")).and_then(|label| label.kids.first()).and_then(|b| b.text.as_ref().or(b.kids.first()?.text.as_ref()));
             name.is_some_and(|n| self.rows.contains(n))
         } else {
             false
@@ -115,18 +116,21 @@ mod tests {
     fn a_dot_leads_there_and_goes() {
         let mut p = window("visited", json!([]));
         p.read = std::rc::Rc::new(|f| std::fs::read_to_string(format!("{}/../ui/{f}", env!("CARGO_MANIFEST_DIR"))).ok());
-        assert_eq!(marked(&p), ["desk", "notch", "mishmish"]);
+        assert_eq!(marked(&p), ["desk", "notch", "mishmish", "about"]);
         p.show("mishmish");
-        assert_eq!(marked(&p), ["desk", "notch", "mishmish", "does"]);
+        assert_eq!(marked(&p), ["desk", "notch", "mishmish", "about", "does"]);
         // There: its rows have theirs as long as one stays, however often it is drawn.
         p.state.borrow_mut().friend_tab = "does".into();
-        assert_eq!(marked(&p), ["desk", "notch", "row", "row", "row", "row"]);
-        assert_eq!(marked(&p), ["desk", "notch", "row", "row", "row", "row"]);
+        assert_eq!(marked(&p), ["desk", "notch", "about", "row", "row", "row", "row"]);
+        assert_eq!(marked(&p), ["desk", "notch", "about", "row", "row", "row", "row"]);
         assert_eq!(p.state.borrow().settings["visited"].as_array().unwrap().len(), 4);
         p.show("home");
-        assert_eq!(marked(&p), ["desk", "notch"]);
+        assert_eq!(marked(&p), ["desk", "notch", "about"]);
         p.show("mishmish");
-        assert_eq!(marked(&p), ["desk", "notch"]);
+        assert_eq!(marked(&p), ["desk", "notch", "about"]);
+        // A page without tabs, whose row is the website.
+        p.show("about");
+        assert_eq!(marked(&p), ["desk", "notch", "row"]);
     }
 
     #[test]

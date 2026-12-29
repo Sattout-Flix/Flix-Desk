@@ -1037,7 +1037,7 @@ mod tests {
         // To who had an older version all of it is.
         assert!(Settings::read(br#"{"lang":"ar","seen":"2.14.1"}"#).unwrap().0.visited.is_empty());
         // Each leads to a page and a row that are there, in both languages.
-        let pages = [include_str!("../ui/app.js"), include_str!("../ui/panel-desk.js"), include_str!("../ui/panel-notch.js"), include_str!("../ui/panel-mishmish.js")].concat();
+        let pages = [include_str!("../ui/app.js"), include_str!("../ui/panel-desk.js"), include_str!("../ui/panel-notch.js"), include_str!("../ui/panel-mishmish.js"), include_str!("../ui/panel-about.js")].concat();
         let told: Value = serde_json::from_str(include_str!("../ui/added.json")).unwrap();
         for a in told.as_object().unwrap().values().flat_map(|l| l.as_array().unwrap()) {
             let page = a["at"].as_str().unwrap().split(':').next().unwrap();

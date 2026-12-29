@@ -1,4 +1,12 @@
 {
+  "2.17.0": {
+    "ar": [
+      ["program","صار لـ Flix Desk موقع","جولة في البرنامج بالصور، وساعاته وألوانه تجرّبها في الصفحة نفسها. تفتحه من صفحة «حول»، وترسل رابطه إلى من تحب."]
+    ],
+    "en": [
+      ["program","Flix Desk has a website","A tour of the program in pictures, with its clocks and colors to try on the page itself. Open it from the About page, and send its link to anyone you like."]
+    ]
+  },
   "2.16.1": {
     "ar": [
       ["notch","الثلج لا يعلّق البرنامج","مع الثلج المتكدس كان جزء من الشاشة يبيضّ أحيانًا وتظهر رسالة أن البرنامج لا يستجيب. لن يحدث هذا بعد الآن. شكرًا لـ motzaraj57-del."],
