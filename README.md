@@ -9,7 +9,7 @@
 
 | 12 parts | 1 Mishmish | 22 clocks | 51 ready-made themes | 1 file to install |
 |:---:|:---:|:---:|:---:|:---:|
-| each has its own switch | 11 looks, 40 outfits, a room of its own | on the desktop, with dates, prayers and verses | by the Windhawk community | about 13 MB, no administrator needed |
+| each has its own switch | 11 looks, 40 outfits, a room of its own | on the desktop, with dates, prayers and verses | by the Windhawk community | about 19 MB, no administrator needed |
 
 [![Version](https://img.shields.io/github/v/release/Sattout-Flix/Flix-Desk?style=for-the-badge&label=Version&color=ff7a00&labelColor=11141c)](https://github.com/Sattout-Flix/Flix-Desk/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Sattout-Flix/Flix-Desk/total?style=for-the-badge&label=Downloads&color=ff7a00&labelColor=11141c)](https://github.com/Sattout-Flix/Flix-Desk/releases)
@@ -17,6 +17,8 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-ff7a00?style=for-the-badge&labelColor=11141c)](LICENSE)
 
 ### [⬇ Download Flix-Desk-Setup.exe](https://github.com/Sattout-Flix/Flix-Desk/releases/latest/download/Flix-Desk-Setup.exe)
+
+**[See the website and try the clocks](https://sattout-flix.github.io/Flix-Desk/en/)**
 
 </div>
 

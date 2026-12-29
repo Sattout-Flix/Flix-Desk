@@ -11,7 +11,7 @@
 
 | 12 قسمًا | مشمش | 22 ساعة | 51 شكلًا جاهزًا | ملف واحد للتثبيت |
 |:---:|:---:|:---:|:---:|:---:|
-| لكل قسم زر تشغيل | 11 شكلًا و40 طقمًا وغرفة خاصة به | على سطح المكتب، ومعها التاريخ والصلاة والآيات | من مجتمع Windhawk | حوالي 13 ميغابايت، وبدون صلاحيات مسؤول |
+| لكل قسم زر تشغيل | 11 شكلًا و40 طقمًا وغرفة خاصة به | على سطح المكتب، ومعها التاريخ والصلاة والآيات | من مجتمع Windhawk | حوالي 19 ميغابايت، وبدون صلاحيات مسؤول |
 
 [![Version](https://img.shields.io/github/v/release/Sattout-Flix/Flix-Desk?style=for-the-badge&label=Version&color=ff7a00&labelColor=11141c)](https://github.com/Sattout-Flix/Flix-Desk/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Sattout-Flix/Flix-Desk/total?style=for-the-badge&label=Downloads&color=ff7a00&labelColor=11141c)](https://github.com/Sattout-Flix/Flix-Desk/releases)
@@ -19,6 +19,8 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-ff7a00?style=for-the-badge&labelColor=11141c)](LICENSE)
 
 ### [⬇ نزّل Flix-Desk-Setup.exe](https://github.com/Sattout-Flix/Flix-Desk/releases/latest/download/Flix-Desk-Setup.exe)
+
+**[شاهد الموقع وجرّب الساعات](https://sattout-flix.github.io/Flix-Desk/)**
 
 </div>
 
