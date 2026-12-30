@@ -504,8 +504,8 @@ impl Ui {
         self.wake();
     }
 
-    /// Makes the windows, where they belong.
-    fn arrange(&mut self, again: bool) {
+    /// Makes the windows, where they belong. Did any of them change?
+    fn arrange(&mut self, again: bool) -> bool {
         let look = &self.look;
         let mut wanted = if self.on { screens() } else { Vec::new() };
         wanted.retain(|s| match look.monitor.as_str() {
@@ -519,7 +519,7 @@ impl Ui {
         }
         let same = !again && wanted.len() == self.bars.len() && wanted.iter().zip(&self.bars).all(|(s, b)| *s == b.screen);
         if same {
-            return;
+            return false;
         }
         let mut old = std::mem::take(&mut self.bars);
         for screen in wanted {
@@ -608,6 +608,7 @@ impl Ui {
             }
             unsafe { DestroyWindow(bar.window) };
         }
+        true
     }
 
     /// Gives every bar the items of the settings, and keeps what moves.
@@ -869,7 +870,11 @@ impl Ui {
         if self.placing && unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
             self.say(Event::Cancel);
         }
-        self.arrange(false);
+        // A screen came, went or changed: a new row is empty, and nobody draws it yet.
+        if self.arrange(false) {
+            self.fill();
+            self.wake();
+        }
         if self.bars.is_empty() {
             return;
         }
@@ -1752,6 +1757,16 @@ mod tests {
             assert_eq!(ui.bars[0].named, 3, "{edge}");
             ui.bars[0].mouse = None;
         }
+        // Its screen went and another one is there: the row that is made for it has
+        // its icons, and comes.
+        ui.bars[0].screen.name = "gone".into();
+        MOVING.set(false);
+        ui.tick();
+        assert_eq!((ui.bars.len(), ui.bars[0].slots.len()), (1, look.items.len()));
+        assert!(MOVING.get(), "nobody draws it");
+        ui.bars[0].want = true;
+        still(&mut ui);
+        assert!(ui.bars[0].visible);
         // In the hand, from the right edge to all others and into the open.
         shared.state.lock().unwrap().placing = true;
         ui.update();

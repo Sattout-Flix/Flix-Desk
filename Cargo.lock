@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "flix-desk"
-version = "2.17.0"
+version = "2.17.1"
 dependencies = [
  "flixui",
  "mishmish",

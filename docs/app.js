@@ -3,7 +3,7 @@ window.APP = {
   name: "Flix Desk",
   repo: "Sattout-Flix/Flix-Desk",
   setup: "Flix-Desk-Setup.exe",
-  version: "2.17.0",                      // shown until GitHub answers with the newest one
+  version: "2.17.1",                      // shown until GitHub answers with the newest one
   accent: "#FF7A00",
   needs: ["ويندوز 11 (64 بت) · حوالي 19 ميغابايت · بلا إعلانات ولا حساب", "Windows 11 (64-bit) · about 19 MB · no ads, no account"],
   tagline: ["شكل ويندوز 11 من مكان واحد", "The look of Windows 11, from one place"],

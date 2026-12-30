@@ -1,4 +1,12 @@
 {
+  "2.17.1": {
+    "ar": [
+      ["dock","شريط الأيقونات لا يختفي","كان الشريط يختفي أحيانًا بعد أن تنفصل شاشة وتعود أو تتبدّل الشاشة الرئيسية، ولا يرجع وحده. صار يظهر بأيقوناته كلها."]
+    ],
+    "en": [
+      ["dock","The dock no longer disappears","After a screen was disconnected and came back, or the main screen changed, the dock could vanish and stay away. Now it shows up with all its icons."]
+    ]
+  },
   "2.17.0": {
     "ar": [
       ["program","صار لـ Flix Desk موقع","جولة في البرنامج بالصور، وساعاته وألوانه تجرّبها في الصفحة نفسها. تفتحه من صفحة «حول»، وترسل رابطه إلى من تحب."]
