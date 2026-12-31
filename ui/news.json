@@ -1,4 +1,12 @@
 {
+  "2.17.2": {
+    "ar": [
+      ["explorer","تحديد أجمل في نوافذ المجلدات","صار تحديد الملفات ومرور الماوس عليها في النوافذ الزجاجية شفافًا بحواف دائرية وبلون الزجاج، بدل المربع الغامق. يظهر بعد فتح النافذة من جديد."]
+    ],
+    "en": [
+      ["explorer","A nicer selection in folder windows","In glass folder windows, chosen files and the one under the mouse are now clear and rounded, in the color of the glass, instead of a dark box. It shows once the window is opened again."]
+    ]
+  },
   "2.17.1": {
     "ar": [
       ["dock","شريط الأيقونات لا يختفي","كان الشريط يختفي أحيانًا بعد أن تنفصل شاشة وتعود أو تتبدّل الشاشة الرئيسية، ولا يرجع وحده. صار يظهر بأيقوناته كلها."]

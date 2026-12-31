@@ -11512,7 +11512,8 @@ bool PaintHeaderPart(HDC hdc,
 }
 
 // Flix Desk: the chosen folder in the navigation pane, and the one below the
-// mouse, look like the tabs.
+// mouse, look like the tabs. So do the chosen files of the list and the one
+// below the mouse.
 struct ItemLook {
     DWORD fill, hot, both, line, middle;
     int radius, border;
@@ -11537,7 +11538,15 @@ D2D1_COLOR_F ItemColor(DWORD argb, float part = 1) {
     return D2D1::ColorF(argb & 0xFFFFFF, (argb >> 24) / 255.0f * part);
 }
 
-bool PaintTreeItem(HDC hdc, int iPartId, int iStateId, LPCRECT pRect, UINT dpi) {
+// The states of an item of the list have the same numbers as those of the tree.
+static_assert(LVP_LISTITEM == TVP_TREEITEM && LISS_HOT == TREIS_HOT &&
+              LISS_SELECTED == TREIS_SELECTED &&
+              LISS_SELECTEDNOTFOCUS == TREIS_SELECTEDNOTFOCUS &&
+              LISS_HOTSELECTED == TREIS_HOTSELECTED);
+
+// side and top are the room around the shape, at 100%.
+bool PaintItem(HDC hdc, int iPartId, int iStateId, LPCRECT pRect, UINT dpi,
+               float side, float top) {
     if (iPartId != TVP_TREEITEM || !g_itemLook.fill) {
         return false;
     }
@@ -11559,7 +11568,7 @@ bool PaintTreeItem(HDC hdc, int iPartId, int iStateId, LPCRECT pRect, UINT dpi) 
         width, height, [&](ID2D1RenderTarget* renderTarget) {
             float scale = dpi / 96.0f;
             float border = g_itemLook.border * scale;
-            float x = 4 * scale + border / 2, y = 2 * scale + border / 2;
+            float x = side * scale + border / 2, y = top * scale + border / 2;
             if (width <= 2 * x || height <= 2 * y) {
                 return;
             }
@@ -11637,7 +11646,7 @@ bool PaintThemeBackground(HTHEME hTheme,
         return false;
     }
 
-    enum class Part { ScrollBar, Header, PaneSeparator, TreeItem };
+    enum class Part { ScrollBar, Header, PaneSeparator, TreeItem, ListItem };
     Part part;
     if (_wcsicmp(themeClass, L"ScrollBar") == 0) {
         part = Part::ScrollBar;
@@ -11647,6 +11656,8 @@ bool PaintThemeBackground(HTHEME hTheme,
         part = Part::PaneSeparator;
     } else if (_wcsicmp(themeClass, L"TreeView") == 0) {
         part = Part::TreeItem;
+    } else if (_wcsicmp(themeClass, L"ListView") == 0) {
+        part = Part::ListItem;
     } else {
         return false;
     }
@@ -11674,7 +11685,10 @@ bool PaintThemeBackground(HTHEME hTheme,
             painted = PaintPaneSeparatorPart(hdc, iPartId, pRect);
             break;
         case Part::TreeItem:
-            painted = PaintTreeItem(hdc, iPartId, iStateId, pRect, dpi);
+            painted = PaintItem(hdc, iPartId, iStateId, pRect, dpi, 4, 2);
+            break;
+        case Part::ListItem:
+            painted = PaintItem(hdc, iPartId, iStateId, pRect, dpi, 1, 1);
             break;
     }
 
